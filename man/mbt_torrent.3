@@ -25,6 +25,7 @@
 .Nm mbt_torrent_piece_length ,
 .Nm mbt_torrent_have_count ,
 .Nm mbt_torrent_bytes_downloaded ,
+.Nm mbt_torrent_bytes_by_source ,
 .Nm mbt_torrent_peer_count ,
 .Nm mbt_torrent_peer_at ,
 .Nm mbt_torrent_has_piece ,
@@ -83,6 +84,8 @@
 .Fn mbt_torrent_have_count "struct mbt_torrent *t"
 .Ft uint64_t
 .Fn mbt_torrent_bytes_downloaded "struct mbt_torrent *t"
+.Ft void
+.Fn mbt_torrent_bytes_by_source "struct mbt_torrent *t" "struct mbt_source_bytes *out"
 .Ft int
 .Fn mbt_torrent_peer_count "struct mbt_torrent *t"
 .Ft "struct mbt_peer *"
@@ -172,6 +175,22 @@ returns a fraction between 0 and 1 of the download completed.
 returns true if the torrent has all pieces.
 .Fn mbt_torrent_bytes_downloaded
 returns the total number of bytes received from peers since the torrent was added.
+.Fn mbt_torrent_bytes_by_source
+fills
+.Fa out ,
+an array of
+.Dv MBT_SOURCE_COUNT
+entries indexed by
+.Vt enum mbt_peer_source .
+Each entry has the
+.Va downloaded
+and
+.Va uploaded
+bytes for peers of that source.
+Peers that left stay in the totals.
+A peer that connects to us has the source
+.Dv MBT_SOURCE_INCOMING .
+Web seed bytes are not in the totals.
 .Pp
 .Fn mbt_torrent_piece_map
 fills an output array with per-piece state:

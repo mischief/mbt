@@ -24,6 +24,7 @@
 .Nm mbt_session_stops_pending ,
 .Nm mbt_session_bytes_downloaded ,
 .Nm mbt_session_bytes_uploaded ,
+.Nm mbt_session_bytes_by_source ,
 .Nm mbt_session_add_tracker ,
 .Nm mbt_session_add_tracker_fallbacks ,
 .Nm mbt_session_disable_dht ,
@@ -87,6 +88,8 @@
 .Fn mbt_session_bytes_downloaded "struct mbt_session *s"
 .Ft uint64_t
 .Fn mbt_session_bytes_uploaded "struct mbt_session *s"
+.Ft void
+.Fn mbt_session_bytes_by_source "struct mbt_session *s" "struct mbt_source_bytes *out"
 .Ft int
 .Fn mbt_session_add_tracker "struct mbt_session *s" "struct mbt_torrent *t" "const char *url"
 .Ft void
@@ -289,6 +292,11 @@ sends the event for one torrent.
 and
 .Fn mbt_session_bytes_uploaded
 return the bytes moved with peers in this run, with removed torrents.
+.Fn mbt_session_bytes_by_source
+gives the same totals for each peer source, as
+.Fn mbt_torrent_bytes_by_source
+does for one torrent in
+.Xr mbt_torrent 3 .
 .Sh DHT BOOTSTRAP
 .Fn mbt_session_enable_dht
 contacts a default node, unless

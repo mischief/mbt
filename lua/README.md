@@ -138,6 +138,10 @@ reference. A session that the collector frees stops its transfers.
   before `s:close()`. `t:remove()` sends it for one torrent.
 - `s:bytes_downloaded()`, `s:bytes_uploaded()`: totals from peers, with removed
   torrents.
+- `s:bytes_by_source()`: the same totals for each peer source, as
+  `{ tracker = { downloaded = n, uploaded = n }, dht = ..., ... }`. The keys are
+  `tracker`, `dht`, `pex`, `lsd`, `incoming`, `manual` and `magnet`. Web seed
+  bytes are not in it.
 - `s:set_upload_rate(n)`, `s:set_download_rate(n)`, `s:upload_rate()`,
   `s:download_rate()`.
 - `s:close()` frees the session. A pending `t:wait()` returns
@@ -155,7 +159,8 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 - `t:error()` returns nil, or the message and errno that stopped the torrent.
 - `t:stats()` returns a table with `name`, `state`, `progress`, `complete`,
   `has_metadata`, `private`, `piece_count`, `piece_length`, `have_count`,
-  `bytes_downloaded`, `bytes_uploaded`, `hash_failures`, `webseed_bytes`,
+  `bytes_downloaded`, `bytes_uploaded`, `bytes_by_source` (as
+  `s:bytes_by_source()`), `hash_failures`, `webseed_bytes`,
   `peer_count`, `upload_rate`, `download_rate`, `dir`
   and, after a failure, `error`.
 - `t:peers()` returns a list of tables with `addr`, `client`, `port`,

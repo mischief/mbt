@@ -163,6 +163,7 @@ struct mbt_session {
 	int dht_no_bootstrap;
 	uint64_t down_gone;       /* totals of removed torrents */
 	uint64_t up_gone;
+	struct mbt_source_bytes gone_by_source[MBT_SOURCE_COUNT];
 	struct mbt_timers timers;
 	int max_peers;
 	int max_pieces_per_peer;
@@ -1715,6 +1716,28 @@ session_dht_unqueue(struct mbt_session *s, struct session_torrent *st)
 	st->dht_want = 0;
 }
 
+static void
+session_add_by_source(struct mbt_source_bytes *sum, struct mbt_torrent *t)
+{
+	struct mbt_source_bytes b[MBT_SOURCE_COUNT];
+
+	mbt_torrent_bytes_by_source(t, b);
+	for (int i = 0; i < MBT_SOURCE_COUNT; i++) {
+		sum[i].downloaded += b[i].downloaded;
+		sum[i].uploaded += b[i].uploaded;
+	}
+}
+
+void
+mbt_session_bytes_by_source(struct mbt_session *s, struct mbt_source_bytes *out)
+{
+	struct session_torrent *st;
+
+	memcpy(out, s->gone_by_source, sizeof(s->gone_by_source));
+	STAILQ_FOREACH(st, &s->torrents, next)
+		session_add_by_source(out, st->torrent);
+}
+
 uint64_t
 mbt_session_bytes_downloaded(struct mbt_session *s)
 {
@@ -2541,6 +2564,7 @@ mbt_session_remove_torrent(struct mbt_session *s, struct mbt_infohash *ih)
 	session_cancel_connects(s, st->torrent);
 	s->down_gone += mbt_torrent_bytes_downloaded(st->torrent);
 	s->up_gone += mbt_torrent_bytes_uploaded(st->torrent);
+	session_add_by_source(s->gone_by_source, st->torrent);
 	mbt_torrent_free(st->torrent);
 	mbt_infohash_unref(st->ih);
 	if (st->reannounce_timer)

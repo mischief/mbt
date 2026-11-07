@@ -130,6 +130,8 @@ MBT_API void mbt_torrent_set_no_upload(struct mbt_torrent *t, int on);
 /* Totals for this run, from peers. They include peers that have left. */
 MBT_API uint64_t mbt_torrent_bytes_downloaded(struct mbt_torrent *t);
 MBT_API uint64_t mbt_torrent_bytes_uploaded(struct mbt_torrent *t);
+/* Fill out[MBT_SOURCE_COUNT], indexed by enum mbt_peer_source. */
+MBT_API void mbt_torrent_bytes_by_source(struct mbt_torrent *t, struct mbt_source_bytes *out);
 MBT_API uint64_t mbt_torrent_hash_failures(struct mbt_torrent *t); /* with web seeds */
 
 /*

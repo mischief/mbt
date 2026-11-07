@@ -28,6 +28,7 @@
 #include "mbt/log.h"
 #include "mbt/magnet.h"
 #include "mbt/metainfo.h"
+#include "mbt/peer.h"
 #include "mbt/picker.h"
 #include "mbt/session.h"
 #ifdef HAVE_CURL
@@ -1246,6 +1247,31 @@ l_session_stops_pending(lua_State *L)
 	return 1;
 }
 
+/* Push { tracker = { downloaded = n, uploaded = n }, dht = ..., ... }. */
+static void
+push_by_source(lua_State *L, const struct mbt_source_bytes *b)
+{
+	lua_createtable(L, 0, MBT_SOURCE_COUNT);
+	for (int i = 0; i < MBT_SOURCE_COUNT; i++) {
+		lua_createtable(L, 0, 2);
+		lua_pushinteger(L, (lua_Integer)b[i].downloaded);
+		lua_setfield(L, -2, "downloaded");
+		lua_pushinteger(L, (lua_Integer)b[i].uploaded);
+		lua_setfield(L, -2, "uploaded");
+		lua_setfield(L, -2, mbt_peer_source_str((enum mbt_peer_source)i));
+	}
+}
+
+static int
+l_session_bytes_by_source(lua_State *L)
+{
+	struct mbt_source_bytes b[MBT_SOURCE_COUNT];
+
+	mbt_session_bytes_by_source(check_session(L, 1)->s, b);
+	push_by_source(L, b);
+	return 1;
+}
+
 static int
 l_session_bytes_downloaded(lua_State *L)
 {
@@ -1485,7 +1511,7 @@ l_stats(lua_State *L)
 {
 	struct mbt_torrent *t = check_torrent(L, 1, NULL);
 
-	lua_createtable(L, 0, 14);
+	lua_createtable(L, 0, 20);
 	SET_STR("name", mbt_torrent_name(t));
 	SET_STR("state", state_name(mbt_torrent_state(t)));
 	lua_pushnumber(L, mbt_torrent_progress(t));
@@ -1500,6 +1526,13 @@ l_stats(lua_State *L)
 	SET_INT("bytes_uploaded", mbt_torrent_bytes_uploaded(t));
 	SET_INT("hash_failures", mbt_torrent_hash_failures(t));
 	SET_INT("webseed_bytes", mbt_torrent_webseed_bytes(t));
+	{
+		struct mbt_source_bytes b[MBT_SOURCE_COUNT];
+
+		mbt_torrent_bytes_by_source(t, b);
+		push_by_source(L, b);
+		lua_setfield(L, -2, "bytes_by_source");
+	}
 	SET_INT("peer_count", mbt_torrent_peer_count(t));
 	SET_INT("upload_rate", mbt_torrent_upload_rate(t));
 	SET_INT("download_rate", mbt_torrent_download_rate(t));
@@ -3209,6 +3242,7 @@ static const luaL_Reg session_methods[] = {
     {"stops_pending", l_session_stops_pending},
     {"bytes_downloaded", l_session_bytes_downloaded},
     {"bytes_uploaded", l_session_bytes_uploaded},
+    {"bytes_by_source", l_session_bytes_by_source},
     {"reannounce", l_session_reannounce},
     {"set_upload_rate", l_session_set_upload_rate},
     {"set_download_rate", l_session_set_download_rate},

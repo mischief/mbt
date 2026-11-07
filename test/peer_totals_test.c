@@ -22,6 +22,16 @@
 static uint8_t data[TOTAL_LEN];
 static struct mbt_ev *ev;
 
+/* Only source src has bytes, down received and up sent. */
+static void
+only_source(const struct mbt_source_bytes *b, int src, uint64_t down, uint64_t up)
+{
+	for (int i = 0; i < MBT_SOURCE_COUNT; i++) {
+		assert(b[i].downloaded == (i == src ? down : 0));
+		assert(b[i].uploaded == (i == src ? up : 0));
+	}
+}
+
 static struct mbt_session *
 new_session(struct mbt_storage_memory *m)
 {
@@ -105,7 +115,7 @@ main(void)
 	/* One bad piece after verify gives the leecher a hash failure. */
 	mbt_storage_memory_data(sm)[PIECE_LEN * 2] ^= 0xff;
 	assert(mbt_session_add_peer(leech, mbt_torrent_infohash(lt), "127.0.0.1",
-	                            mbt_session_listen_port(seed), MBT_SOURCE_MANUAL, 0) == 0);
+	                            mbt_session_listen_port(seed), MBT_SOURCE_DHT, 0) == 0);
 	for (int i = 0; i < WAIT_STEPS && mbt_torrent_hash_failures(lt) == 0; i++)
 		mbt_ev_step(ev, 10);
 	assert(mbt_torrent_hash_failures(lt) >= 1);
@@ -117,10 +127,18 @@ main(void)
 	uint64_t down = mbt_torrent_bytes_downloaded(lt);
 	uint64_t up = mbt_torrent_bytes_uploaded(st);
 	uint64_t fails = mbt_torrent_hash_failures(lt);
+	struct mbt_source_bytes b[MBT_SOURCE_COUNT];
 
 	assert(down >= TOTAL_LEN);
 	assert(up >= TOTAL_LEN);
 	assert(mbt_session_bytes_uploaded(seed) == up);
+	/* The leecher dialed a peer from the DHT. The seed got it as incoming. */
+	mbt_torrent_bytes_by_source(lt, b);
+	only_source(b, MBT_SOURCE_DHT, down, mbt_torrent_bytes_uploaded(lt));
+	mbt_torrent_bytes_by_source(st, b);
+	only_source(b, MBT_SOURCE_INCOMING, mbt_torrent_bytes_downloaded(st), up);
+	mbt_session_bytes_by_source(seed, b);
+	only_source(b, MBT_SOURCE_INCOMING, mbt_torrent_bytes_downloaded(st), up);
 
 	/* The seed leaves. The leecher keeps its totals. */
 	mbt_session_free(seed);
@@ -129,11 +147,16 @@ main(void)
 	assert(mbt_torrent_peer_count(lt) == 0);
 	assert(mbt_torrent_bytes_downloaded(lt) == down);
 	assert(mbt_torrent_hash_failures(lt) == fails);
+	mbt_torrent_bytes_by_source(lt, b);
+	only_source(b, MBT_SOURCE_DHT, down, mbt_torrent_bytes_uploaded(lt));
 
 	/* Removal keeps them in the session total. */
 	assert(mbt_session_bytes_downloaded(leech) == down);
+	uint64_t lup = mbt_torrent_bytes_uploaded(lt);
 	assert(mbt_session_remove_torrent(leech, mbt_torrent_infohash(lt)) == 0);
 	assert(mbt_session_bytes_downloaded(leech) == down);
+	mbt_session_bytes_by_source(leech, b);
+	only_source(b, MBT_SOURCE_DHT, down, lup);
 
 	mbt_session_free(leech);
 	mbt_storage_memory_destroy(sm);

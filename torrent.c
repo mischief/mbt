@@ -108,6 +108,7 @@ struct torrent_peer {
 	uint64_t bytes_to;     /* bytes sent to peer in current interval */
 	uint64_t total_down;   /* lifetime bytes received */
 	uint64_t total_up;     /* lifetime bytes sent */
+	enum mbt_peer_source source;
 	int peer_interested;   /* peer wants data from us */
 	int am_choking;        /* we are choking this peer */
 	time_t last_recv;      /* last time we received piece data */
@@ -183,6 +184,7 @@ struct mbt_torrent {
 	int no_upload;   /* send no pieces */
 	uint64_t down_gone;      /* bytes from peers that left */
 	uint64_t up_gone;        /* bytes to peers that left */
+	struct mbt_source_bytes gone_by_source[MBT_SOURCE_COUNT];
 	uint64_t hash_failures;
 	void *source;            /* the .torrent, until the state saves it */
 	size_t source_len;
@@ -1894,6 +1896,8 @@ on_error(struct mbt_peer *p, int err, void *arg)
 	/* Remove peer from list */
 	t->down_gone += tp->total_down;
 	t->up_gone += tp->total_up;
+	t->gone_by_source[tp->source].downloaded += tp->total_down;
+	t->gone_by_source[tp->source].uploaded += tp->total_up;
 	TAILQ_REMOVE(&t->peers, tp, entry);
 
 	/* Don't free tp->peer here — we may be inside its callback chain.
@@ -2922,6 +2926,7 @@ mbt_torrent_add_peer(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer
 
 	tp->peer    = peer;
 	tp->torrent = t;
+	tp->source  = source;
 	mbt_peer_set_user(peer, tp);
 	tp->last_recv = time(NULL);
 	/* New peers start at the tail: they are choked and unproven. They earn
@@ -2958,6 +2963,7 @@ mbt_torrent_add_peer_incoming(struct mbt_torrent *t, struct mbt_conn *conn,
 
 	tp->peer    = peer;
 	tp->torrent = t;
+	tp->source  = MBT_SOURCE_INCOMING;
 	mbt_peer_set_user(peer, tp);
 	tp->last_recv = time(NULL);
 	/* New peers start at the tail: they are choked and unproven. They earn
@@ -3086,6 +3092,18 @@ mbt_torrent_bytes_uploaded(struct mbt_torrent *t)
 	TAILQ_FOREACH(tp, &t->peers, entry)
 		total += tp->total_up;
 	return total;
+}
+
+void
+mbt_torrent_bytes_by_source(struct mbt_torrent *t, struct mbt_source_bytes *out)
+{
+	struct torrent_peer *tp;
+
+	memcpy(out, t->gone_by_source, sizeof(t->gone_by_source));
+	TAILQ_FOREACH(tp, &t->peers, entry) {
+		out[tp->source].downloaded += tp->total_down;
+		out[tp->source].uploaded += tp->total_up;
+	}
 }
 
 uint64_t
