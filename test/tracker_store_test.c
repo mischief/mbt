@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -23,15 +24,23 @@ static struct mbt_ev *ev;
 static int sock;
 static uint8_t cid[8];
 
-/* Returns 1 with a reply in resp, or 0 with no reply. */
+/*
+ * Returns 1 with a reply in resp, or 0 with no reply. Loopback delivery can be
+ * late on some systems, so wait on the client socket, not on an event loop tick.
+ * Thousands of exchanges must finish well inside the connection id lifetime.
+ */
 static int
 exchange(const void *req, size_t len, uint8_t *resp, size_t want)
 {
+	struct pollfd pfd = {.fd = sock, .events = POLLIN};
+
 	assert(send(sock, req, len, 0) == (ssize_t)len);
-	for (int i = 0; i < 200; i++) {
+	for (int i = 0; i < 20; i++) {
 		ssize_t n;
 
 		mbt_ev_step(ev, 1);
+		if (poll(&pfd, 1, 5) <= 0)
+			continue;
 		n = recv(sock, resp, want, MSG_DONTWAIT);
 		if (n > 0)
 			return n >= 16;

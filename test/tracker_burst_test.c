@@ -5,6 +5,7 @@
 #include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -12,7 +13,8 @@
 #include "mbt/event.h"
 #include "mbt/tracker_server.h"
 
-#define NCONN 400                /* above HTTP_MAX_CONNS */
+/* Above HTTP_MAX_CONNS. The rest must fit in a listen backlog of 128. */
+#define NCONN 320
 
 int
 main(void)
@@ -24,6 +26,12 @@ main(void)
 	int fd[NCONN], done = 0, got[NCONN] = {0};
 	char req[256], resp[512];
 	time_t end;
+	struct rlimit rl;
+
+	/* Each accepted connection also uses a descriptor in the server. */
+	assert(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	rl.rlim_cur = rl.rlim_max;
+	setrlimit(RLIMIT_NOFILE, &rl);
 
 	assert(mbt_ev_new_default(&ev) == 0);
 	assert(mbt_tracker_http_new(&th, ev, 0, NULL) == 0);
@@ -34,6 +42,7 @@ main(void)
 		fd[i] = socket(AF_INET, SOCK_STREAM, 0);
 		assert(fd[i] >= 0);
 		assert(connect(fd[i], (struct sockaddr *)&sa, sizeof(sa)) == 0);
+		mbt_ev_step(ev, 0);
 	}
 	for (int i = 0; i < 2000; i++)
 		mbt_ev_step(ev, 0);
