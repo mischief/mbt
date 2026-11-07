@@ -84,6 +84,10 @@ mbt_lsd_init(struct mbt_lsd **out, int setfl)
 		mbt_log_warn(MBT_LOG_LSD, "SO_REUSEADDR: %s", strerror(errno));
 		goto err;
 	}
+#ifdef SO_REUSEPORT
+	/* BSD needs this for a second socket on the port, such as a second client. */
+	setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &y, sizeof(y));
+#endif
 
 	//memset(&sa, 0, sizeof(sa));
 	sa = (struct sockaddr_in){
@@ -122,6 +126,9 @@ mbt_lsd_init(struct mbt_lsd **out, int setfl)
 			if (setfl) fcntl(fd6, F_SETFL, setfl);
 			int y6 = 1;
 			setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, &y6, sizeof(y6));
+#ifdef SO_REUSEPORT
+			setsockopt(fd6, SOL_SOCKET, SO_REUSEPORT, &y6, sizeof(y6));
+#endif
 			setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, &y6, sizeof(y6));
 			struct sockaddr_in6 sa6 = { .sin6_family = AF_INET6, .sin6_port = htons(6771) };
 			if (bind(fd6, (struct sockaddr *)&sa6, sizeof(sa6)) == 0) {
