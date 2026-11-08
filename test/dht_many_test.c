@@ -2,6 +2,7 @@
 /* A session with more torrents than lookup slots announces all of them. */
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -21,11 +22,14 @@
 #include "mbt/torrent.h"
 
 #define NUM_TORRENTS 40          /* above MAX_LOOKUPS */
-#define WAIT_SEC 15              /* the session maintain timer runs each 5 s */
+#define WAIT_SEC 15
 #define PACE_RATE 20             /* queries per second, slow enough to fill the queue */
 #define PRIORITY_WAIT_SEC 5
 #define BUSY_TORRENTS 4
 #define SHARE_TORRENTS 40
+#define NODE_TIMEOUT_MS 200     /* a silent node holds a search this long */
+#define HOG_STEPS 60             /* three searches, at 10 ms a step */
+#define AFTER_STEPS 20           /* steps to wait for a packet that must not come */
 
 static char tmpdir[] = "/tmp/mbt_dhtmany_XXXXXX";
 static struct mbt_ev *ev;
@@ -96,16 +100,25 @@ add_torrent(struct mbt_session *s, int i)
 }
 
 static void
+flag_done(void *arg)
+{
+	*(int *)arg = 1;
+}
+
+static void
 probe_announce(struct mbt_dht *probe, uint16_t port, struct mbt_infohash *ih)
 {
+	int done = 0;
+
 	assert(mbt_dht_bootstrap(probe, "127.0.0.1", port) == 0);
-	for (int i = 0; i < 50; i++)
+	for (int i = 0; i < 500 && mbt_dht_node_count(probe) == 0; i++)
 		mbt_ev_step(ev, 10);
-	assert(mbt_dht_get_peers(probe, ih, NULL, NULL, NULL) == 0);
-	for (int i = 0; i < 50; i++)
+	assert(mbt_dht_get_peers(probe, ih, NULL, flag_done, &done) == 0);
+	for (int i = 0; i < 500 && !done; i++)
 		mbt_ev_step(ev, 10);
+	assert(done);
 	assert(mbt_dht_announce(probe, ih, 7777) > 0);
-	for (int i = 0; i < 50; i++)
+	for (int i = 0; i < 10; i++)
 		mbt_ev_step(ev, 10);
 }
 
@@ -166,10 +179,11 @@ static void
 test_busy_slots(uint16_t silent, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.send_rate = 1000, .max_lookups = 2},
+	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000, .max_lookups = 2},
 	    .timers = {.maintain_interval = 3600}};
 	struct mbt_dht *probe, *node;
-	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000};
+	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000,
+	    .node_timeout_ms = NODE_TIMEOUT_MS};
 	struct mbt_torrent *t[BUSY_TORRENTS];
 	struct mbt_session *s;
 	struct hog hogs[2] = {{0}, {0}};
@@ -183,7 +197,7 @@ test_busy_slots(uint16_t silent, struct mbt_storage *st)
 	mbt_session_disable_lsd(s);
 	assert(mbt_session_enable_dht_local(s) == 0);
 	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", mbt_dht_port(node)) == 0);
-	/* A silent node keeps each search open for 2 seconds. */
+	/* A silent node keeps each search open for NODE_TIMEOUT_MS. */
 	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", silent) == 0);
 	for (int i = 0; i < 50; i++)
 		mbt_ev_step(ev, 10);
@@ -194,8 +208,7 @@ test_busy_slots(uint16_t silent, struct mbt_storage *st)
 	for (int i = 0; i < BUSY_TORRENTS; i++)
 		t[i] = busy_torrent(s, probe, mbt_dht_port(node), i);
 
-	end = time(NULL) + 4;
-	while (time(NULL) < end) {
+	for (int step = 0; step < HOG_STEPS; step++) {
 		for (int i = 0; i < 2; i++)
 			if (!hogs[i].busy &&
 			    mbt_dht_search_mutable(mbt_session_dht(s), key, NULL, 0, NULL,
@@ -249,7 +262,7 @@ static void
 test_bootstrap_lookups(struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.send_rate = 1000},
+	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
 	    .timers = {.maintain_interval = 3600}};
 	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
 	struct sockaddr_in sin = {.sin_family = AF_INET};
@@ -273,7 +286,7 @@ test_bootstrap_lookups(struct mbt_storage *st)
 		mbt_ev_step(ev, 10);
 	assert(mbt_torrent_complete(seed) && !mbt_torrent_complete(want));
 	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", ntohs(sin.sin_port)) == 0);
-	for (int i = 0; i < 100; i++) {
+	for (int i = 0, after = 0; i < 300 && after < AFTER_STEPS; i++, after += saw_want) {
 		ssize_t n;
 
 		mbt_ev_step(ev, 10);
@@ -300,7 +313,7 @@ static void
 test_no_dht(int no_torrents)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .dht_no_torrents = no_torrents, .dht = {.send_rate = 1000},
+	    .dht_no_torrents = no_torrents, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
 	    .timers = {.maintain_interval = 3600}};
 	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
 	struct mbt_storage_memory *m3 = mbt_storage_memory_new();
@@ -323,7 +336,7 @@ test_no_dht(int no_torrents)
 	on = boot_torrent(s, no_torrents ? "nodht-on1" : "nodht-on0", 0, 1, m2);
 	off = boot_torrent(s, no_torrents ? "nodht-off1" : "nodht-off0", 0, -1, m3);
 	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", ntohs(sin.sin_port)) == 0);
-	for (int i = 0; i < 100; i++) {
+	for (int i = 0, after = 0; i < 300 && after < AFTER_STEPS; i++, after += saw_on) {
 		ssize_t n;
 
 		mbt_ev_step(ev, 10);
@@ -343,15 +356,40 @@ test_no_dht(int no_torrents)
 	close(fd);
 }
 
+/* node_timeout_ms sets how long a silent node holds a search. */
+static void
+test_node_timeout(uint16_t silent)
+{
+	struct mbt_dht_config cfg = {.ev = ev, .node_timeout_ms = -1};
+	struct mbt_dht *d;
+	struct hog h = {.busy = 1};
+	uint8_t key[32] = {3};
+	int steps = 0;
+
+	assert(mbt_dht_new(&d, &cfg) == -EINVAL);
+	cfg.node_timeout_ms = NODE_TIMEOUT_MS;
+	assert(mbt_dht_new(&d, &cfg) == 0);
+	assert(mbt_dht_bootstrap(d, "127.0.0.1", silent) == 0);
+	assert(mbt_dht_search_mutable(d, key, NULL, 0, NULL, hog_done, &h) == 0);
+	while (h.busy && steps < 500) {
+		mbt_ev_step(ev, 10);
+		steps++;
+	}
+	/* The default of 2 s takes 200 steps or more. */
+	assert(!h.busy && steps < 100);
+	mbt_dht_free(d);
+}
+
 /* The session's queue must leave slots free for searches from the user. */
 static void
 test_user_share(uint16_t silent, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.send_rate = 1000, .max_lookups = 4},
+	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000, .max_lookups = 4},
 	    .timers = {.maintain_interval = 1}};
 	struct mbt_dht *node;
-	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000};
+	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000,
+	    .node_timeout_ms = NODE_TIMEOUT_MS};
 	struct mbt_session *s;
 	struct hog user = {0};
 	uint8_t key[32] = {2};
@@ -371,7 +409,7 @@ test_user_share(uint16_t silent, struct mbt_storage *st)
 		add_torrent(s, 100 + i);
 
 	end = time(NULL) + 6;
-	while (time(NULL) < end) {
+	while (runs < 3 && time(NULL) < end) {
 		/* The pump must get the free slot first, as it does between user calls. */
 		if (!user.busy && ++idle > 20) {
 			idle = 0;
@@ -398,7 +436,7 @@ static void
 test_download_first(struct mbt_dht *probe, uint16_t port, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.send_rate = PACE_RATE}};
+	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = PACE_RATE}};
 	struct mbt_storage_memory *m = mbt_storage_memory_new();
 	struct mbt_add_torrent_cfg ac = {.storage = mbt_storage_memory_storage(m)};
 	struct mbt_session *s;
@@ -460,7 +498,8 @@ main(void)
 
 	assert(mkdtemp(tmpdir));
 	assert(mbt_ev_new_default(&ev) == 0);
-	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000};
+	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000,
+	    .node_timeout_ms = NODE_TIMEOUT_MS};
 
 	assert(mbt_dht_new(&node, &ncfg) == 0);
 	assert(mbt_dht_new(&probe, &ncfg) == 0);
@@ -468,7 +507,8 @@ main(void)
 	assert(st);
 
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.send_rate = 1000}};
+	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
+	    .timers = {.maintain_interval = 1}};
 
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_lsd(s);
@@ -494,6 +534,7 @@ main(void)
 	test_bootstrap_lookups(st);
 	test_no_dht(0);
 	test_no_dht(1);
+	test_node_timeout(silent_port());
 	mbt_storage_unref(st);
 	mbt_dht_free(probe);
 	mbt_dht_free(node);

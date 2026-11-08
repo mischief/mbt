@@ -103,6 +103,10 @@ each.
 Each get_peers, search and publish takes one.
 .Fn mbt_dht_max_lookups
 returns that limit.
+.Fa node_timeout_ms
+sets how long a lookup waits for a node before it counts the node as silent,
+by default 2000.
+A lower value suits a LAN.
 .Fa verify
 checks signatures of mutable items, and without it the node checks the
 ed25519 signature itself.

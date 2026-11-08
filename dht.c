@@ -70,8 +70,8 @@ struct mbt_ev_timer;
 #define DHT_ERR_SALT 207
 #define DHT_ERR_CAS 301
 #define DHT_ERR_SEQ 302
-#define LOOKUP_NODE_SLOW_MS 500             /* then a query stops holding a slot */
 #define LOOKUP_NODE_TIMEOUT_MS 2000         /* then a node counts as silent */
+#define LOOKUP_NODE_SLOW_DIV 4              /* at timeout/4 a query stops holding a slot */
 #define RPC_TIMEOUT_MS 5000                /* then a reply counts as forged */
 #define VERIFY_RATE 5                      /* pings per second to unproved nodes */
 #define REFRESH_US       (15 * 60 * 1000000ULL) /* 15 min bucket refresh */
@@ -296,6 +296,7 @@ struct mbt_dht {
 	int stored_count;
 	int stored_max;
 	int peer_ttl;              /* seconds an announce lasts */
+	uint64_t node_timeout_ms;  /* then a node counts as silent in a lookup */
 	time_t stored_swept;       /* last run of stored_expire */
 
 	/* Active lookups */
@@ -1117,11 +1118,11 @@ lookup_tick_cb(struct mbt_ev_timer *timer, void *v)
 
 		if (!ln->queried || ln->responded)
 			continue;
-		if (!ln->slow && now - ln->sent_ms >= LOOKUP_NODE_SLOW_MS) {
+		if (!ln->slow && now - ln->sent_ms >= lk->d->node_timeout_ms / LOOKUP_NODE_SLOW_DIV) {
 			ln->slow = 1;
 			lk->pending--;
 		}
-		if (now - ln->sent_ms >= LOOKUP_NODE_TIMEOUT_MS) {
+		if (now - ln->sent_ms >= lk->d->node_timeout_ms) {
 			ln->responded = 1;
 			ln->silent = 1;
 		}
@@ -1964,7 +1965,8 @@ int
 mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct mbt_udp_mux *mux)
 {
 	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl < 0 || cfg->send_rate < 0 ||
-	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS)
+	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS ||
+	    cfg->node_timeout_ms < 0)
 		return -EINVAL;
 	struct dht_state st = {0};
 
@@ -1992,6 +1994,7 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	d->item_max = cfg->max_items ? cfg->max_items : DHT_DEFAULT_MAX_ITEMS;
 	d->items = calloc((size_t)d->item_max, sizeof(*d->items));
 	d->lookup_max = cfg->max_lookups ? cfg->max_lookups : DHT_DEFAULT_LOOKUPS;
+	d->node_timeout_ms = cfg->node_timeout_ms ? (uint64_t)cfg->node_timeout_ms : LOOKUP_NODE_TIMEOUT_MS;
 	d->lookups = calloc((size_t)d->lookup_max, sizeof(*d->lookups));
 	if (!d->buckets || !d->stored || !d->items || !d->lookups) {
 		free(d->buckets);

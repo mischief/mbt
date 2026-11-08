@@ -65,6 +65,8 @@ removed torrent.
     wait for a free one.
   - `dht_session_lookups`: lookups the session's torrents run at once (default
     3/4 of `dht_max_lookups`). The rest stay free for `s:dht()` calls.
+  - `dht_node_timeout_ms`: how long a lookup waits for a node before it counts
+    it as silent (default 2000).
   - `dht_state`: a string from `d:export()`, for the session's DHT node.
   - `dht_torrents`: `false` to run no DHT lookup or announce for the
     torrents, unless an add sets `dht = true` (default `true`).
@@ -235,11 +237,12 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 ## DHT
 
 `mbt.dht{port = 0, id = hex, verify = fn, peer_ttl = 7200, max_stored = 64,
-max_items = 64, send_rate = 50, max_lookups = 8, state = s}` makes a DHT node on
+max_items = 64, send_rate = 50, max_lookups = 8, node_timeout_ms = 2000, state = s}` makes a DHT node on
 its own, with no session. `port` 0 binds a free port. `id` is 40 hex digits,
 and the default comes from the machine and port. `state` is a string from
 `d:export()`: the node takes its id, unless `id` is set, and its nodes. `max_lookups` is how many lookups run at
-once, up to 256: each get_peers, search and publish takes one. `verify` is `function(k, sig, payload)` for
+once, up to 256: each get_peers, search and publish takes one. `node_timeout_ms` is how long a lookup waits for a node
+before it counts it as silent. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
 the node checks the ed25519 signature itself.

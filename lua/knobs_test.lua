@@ -97,6 +97,13 @@ local function check()
 	assert(s3:enable_lsd())
 	s3:disable_lsd()
 	s3:close()
+
+	-- node_timeout_ms: a negative value is an error.
+	assert(not pcall(mbt.dht, {port = 0, node_timeout_ms = -1}))
+	local n = assert(mbt.dht{port = 0, node_timeout_ms = 200})
+	n:close()
+	assert(not pcall(mbt.session, {dht = true, dht_bootstrap = false, dht_node_timeout_ms = -1}))
+	assert(mbt.session{dht = true, dht_bootstrap = false, dht_node_timeout_ms = 200}):close()
 end
 
 local ok, err = pcall(check)
