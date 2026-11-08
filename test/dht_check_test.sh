@@ -57,4 +57,15 @@ case $ERR in
 esac
 "$CHECK" nosuch.invalid:1 "$A" 2>/dev/null
 [ $? -eq 2 ] || fail "bad host status"
+# A node with no bootstrap answers, and -n with -b is a usage error.
+"$DHTD" -p "$PORT" -n 2>/dev/null &
+NODE=$!
+sleep 0.3
+OUT=$("$CHECK" "127.0.0.1:$PORT" "$A") && fail "listen only passed"
+case $OUT in
+"checked 1: peers 0, no peers 1, no reply 0, node stores 0") ;;
+*) fail "listen only: $OUT" ;;
+esac
+"$DHTD" -n -b localhost:1 2>/dev/null
+[ $? -eq 1 ] || fail "-n with -b status"
 echo "dht_check: ok"

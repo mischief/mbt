@@ -155,6 +155,12 @@ Searches the DHT for peers associated with the given infohash.
 Announces the caller's presence as a peer for the specified infohash.
 Returns the number of nodes told, or -EINVAL with no prior get_peers.
 .El
+.Pp
+A reply holds only nodes and peers that the asker can reach.
+An asker on loopback gets all of them.
+An asker on a private or link-local address gets no loopback address.
+A public asker gets only public addresses.
+The node puts no unspecified address in its routing table.
 .Sh DATA STORAGE (BEP 44)
 These calls use the local store, which serves other nodes.
 .Bl -tag -width 12

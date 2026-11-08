@@ -83,6 +83,53 @@ sa_str(const struct sockaddr_storage *sa, char *buf, size_t len)
 	return mbt_sockaddr_str(sa, buf, len);
 }
 
+/*
+ * How far an address reaches. A node or peer goes only to an asker with the
+ * same reach or less, so a public asker gets no loopback or LAN address.
+ */
+enum addr_scope { SCOPE_NONE, SCOPE_LOOPBACK, SCOPE_PRIVATE, SCOPE_PUBLIC };
+
+static enum addr_scope
+scope_v4(const uint8_t a[4])
+{
+	if (a[0] == 0)
+		return SCOPE_NONE;
+	if (a[0] == 127)
+		return SCOPE_LOOPBACK;
+	if (a[0] == 10 || (a[0] == 172 && (a[1] & 0xf0) == 16) ||
+	    (a[0] == 192 && a[1] == 168) || (a[0] == 169 && a[1] == 254) ||
+	    (a[0] == 100 && (a[1] & 0xc0) == 64))
+		return SCOPE_PRIVATE;
+	return SCOPE_PUBLIC;
+}
+
+static enum addr_scope
+scope_raw(int family, const uint8_t *a)
+{
+	static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+	static const uint8_t zero[16];
+
+	if (family != AF_INET6)
+		return scope_v4(a);
+	if (memcmp(a, mapped, 12) == 0)
+		return scope_v4(a + 12);
+	if (memcmp(a, zero, 16) == 0)
+		return SCOPE_NONE;
+	if (memcmp(a, zero, 15) == 0 && a[15] == 1)
+		return SCOPE_LOOPBACK;
+	if ((a[0] & 0xfe) == 0xfc || (a[0] == 0xfe && (a[1] & 0xc0) == 0x80))
+		return SCOPE_PRIVATE;
+	return SCOPE_PUBLIC;
+}
+
+static enum addr_scope
+scope_sa(const struct sockaddr_storage *sa)
+{
+	if (sa->ss_family == AF_INET6)
+		return scope_raw(AF_INET6, ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr);
+	return scope_raw(AF_INET, (const uint8_t *)&((const struct sockaddr_in *)sa)->sin_addr);
+}
+
 static int
 sa_equal(const struct sockaddr_storage *a, const struct sockaddr_storage *b)
 {
@@ -527,6 +574,8 @@ static void
 routing_add(struct mbt_dht *d, const uint8_t *id, const struct sockaddr_storage *addr, int proved)
 {
 	if (memcmp(id, d->id, DHT_PEER_ID_LEN) == 0) return;
+	if (scope_sa(addr) == SCOPE_NONE)
+		return;
 
 	struct dht_bucket *b = routing_bucket_for(d, id);
 
@@ -611,10 +660,10 @@ routing_heard(struct mbt_dht *d, const uint8_t *id, const struct sockaddr_storag
 	return 0;
 }
 
-/* Tell others only about nodes that answered us. */
+/* Tell others only about nodes that answered us, and that the asker can reach. */
 static int
 routing_closest(struct mbt_dht *d, const uint8_t *target, struct dht_node *out, int max,
-                int verified_only)
+                int verified_only, enum addr_scope reach)
 {
 	/* Collect all nodes, sort by XOR distance to target */
 	struct dht_node *all[256];
@@ -624,6 +673,8 @@ routing_closest(struct mbt_dht *d, const uint8_t *target, struct dht_node *out, 
 		struct dht_node *n;
 		SLIST_FOREACH(n, &b->nodes, entry) {
 			if (verified_only && !n->verified)
+				continue;
+			if (scope_sa(&n->addr) < reach)
 				continue;
 			if (total < 256) all[total++] = n;
 		}
@@ -1259,12 +1310,13 @@ query_reply(struct mbt_dht *d, struct mbt_be_value *msg, const struct sockaddr_s
 
 /* Add "nodes", and "nodes6" if wanted: the K closest nodes that answered us. */
 static void
-reply_add_nodes(struct mbt_dht *d, struct mbt_bew *w, const uint8_t *target, int with_v6)
+reply_add_nodes(struct mbt_dht *d, struct mbt_bew *w, const uint8_t *target, int with_v6,
+                const struct sockaddr_storage *to)
 {
 	struct dht_node closest[K];
 	uint8_t v4[K * NODE_COMPACT_LEN], v6[K * NODE6_COMPACT_LEN];
 	size_t len4 = 0, len6 = 0;
-	int n = routing_closest(d, target, closest, K, 1);
+	int n = routing_closest(d, target, closest, K, 1, scope_sa(to));
 
 	for (int i = 0; i < n; i++) {
 		if (closest[i].addr.ss_family == AF_INET6) {
@@ -1586,7 +1638,7 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 				goto out;
 			}
 			reply_begin(&w, rbuf, sizeof(rbuf), d);
-			reply_add_nodes(d, &w, target_v->string.buf, 1);
+			reply_add_nodes(d, &w, target_v->string.buf, 1, &from);
 			reply_send(d, &w, &from, t);
 
 		} else if (mbt_be_streq(q, "get_peers")) {
@@ -1610,7 +1662,7 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 				}
 			}
 			if (!found)
-				reply_add_nodes(d, &w, ih_v->string.buf, 1);
+				reply_add_nodes(d, &w, ih_v->string.buf, 1, &from);
 			mbt_bew_key(&w, "token");
 			mbt_bew_str(&w, token, TOKEN_LEN);
 			if (found) {
@@ -1621,6 +1673,8 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 					uint8_t cp[18];
 					size_t alen = pa->family == AF_INET6 ? 16 : 4;
 
+					if (scope_raw(pa->family, pa->addr) < scope_sa(&from))
+						continue;
 					memcpy(cp, pa->addr, alen);
 					memcpy(cp + alen, &pa->port, 2);
 					mbt_bew_str(&w, cp, alen + 2);
@@ -1688,7 +1742,7 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 			reply_begin(&w, rbuf, sizeof(rbuf), d);
 			mbt_bew_key(&w, "interval");
 			mbt_bew_int(&w, 3600);
-			reply_add_nodes(d, &w, tgt->string.buf, 0);
+			reply_add_nodes(d, &w, tgt->string.buf, 0, &from);
 			mbt_bew_key(&w, "num");
 			mbt_bew_int(&w, d->stored_count);
 			mbt_bew_key(&w, "samples");
@@ -1714,7 +1768,7 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 				mbt_bew_key(&w, "k");
 				mbt_bew_str(&w, it->k, MBT_DHT_PUBKEY_LEN);
 			}
-			reply_add_nodes(d, &w, tgt->string.buf, 0);
+			reply_add_nodes(d, &w, tgt->string.buf, 0, &from);
 			if (it && it->mutable) {
 				mbt_bew_key(&w, "seq");
 				mbt_bew_int(&w, it->seq);
@@ -2093,7 +2147,7 @@ static int
 lookup_start(struct mbt_dht *d, struct dht_lookup *lk)
 {
 	struct dht_node closest[K];
-	int n = routing_closest(d, lk->target, closest, K, 0);
+	int n = routing_closest(d, lk->target, closest, K, 0, SCOPE_NONE);
 	char hex[41];
 
 	for (int i = 0; i < n; i++)
