@@ -993,6 +993,7 @@ l_session(lua_State *L)
 	cfg.disable_tcp = !opt_bool(L, 1, "tcp", true);
 	cfg.disable_utp = !opt_bool(L, 1, "utp", true);
 	cfg.max_peers = (int)opt_int(L, 1, "max_peers", 0);
+	cfg.max_connections = (int)opt_int(L, 1, "max_connections", 0);
 	cfg.max_pieces_per_peer = (int)opt_int(L, 1, "max_pieces_per_peer", 0);
 	cfg.min_peers_before_download =
 	    (int)opt_int(L, 1, "min_peers_before_download", 0);
@@ -1412,7 +1413,7 @@ l_session_stats(lua_State *L)
 	struct mbt_session_stats st;
 
 	mbt_session_stats(check_session(L, 1)->s, &st);
-	lua_createtable(L, 0, 6);
+	lua_createtable(L, 0, 9);
 	SET_INT("torrents", st.torrents);
 	if (st.dht_nodes >= 0)
 		SET_INT("dht_nodes", st.dht_nodes);
@@ -1420,6 +1421,9 @@ l_session_stats(lua_State *L)
 	SET_INT("lsd_peers", st.lsd_peers);
 	SET_INT("bytes_downloaded", st.bytes_downloaded);
 	SET_INT("bytes_uploaded", st.bytes_uploaded);
+	SET_INT("connections", st.connections);
+	SET_INT("dials_capped", st.dials_capped);
+	SET_INT("accepts_capped", st.accepts_capped);
 	return 1;
 }
 

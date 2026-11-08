@@ -338,7 +338,22 @@ fills
 .Fa out
 with the number of torrents, the routing table size of the DHT node or \-1
 with DHT off, the LSD packets from other clients, the peers in them for our
-torrents, and the byte totals.
+torrents, the byte totals,
+.Fa connections
+(peer sockets now: connected peers, dials and accepts),
+and the dials and accepts that
+.Fa max_connections
+stopped.
+.Sh CONNECTIONS
+.Fa max_peers
+in
+.Vt struct mbt_session_config
+limits the peers of each torrent, by default 30.
+.Fa max_connections
+limits the peer sockets of the whole session: connected peers, dials and
+accepts that wait for a handshake.
+At the limit the session makes no dial and closes each new accept.
+The default 0 sets no limit.
 .Sh PORT MAPPING
 With
 .Fa enable_pcp

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -172,6 +173,9 @@ struct mbt_session {
 	struct mbt_source_bytes gone_by_source[MBT_SOURCE_COUNT];
 	struct mbt_timers timers;
 	int max_peers;
+	int max_connections;
+	uint64_t dials_capped;
+	uint64_t accepts_capped;
 	int max_pieces_per_peer;
 	int min_peers_before_download;
 	int reqq;
@@ -448,6 +452,8 @@ session_lsd_wake(struct mbt_session *s)
 }
 
 static void session_dht_request(struct mbt_session *s, struct session_torrent *st, int want);
+static int session_at_cap(struct mbt_session *s);
+static int session_conn_count(struct mbt_session *s);
 
 /* The session runs DHT lookups for st. */
 static int
@@ -464,6 +470,8 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 {
 	struct mbt_session *s = v;
 	struct session_torrent *st;
+	/* Sockets left under max_connections for this pass. */
+	int room = s->max_connections > 0 ? s->max_connections - session_conn_count(s) : INT_MAX;
 
 	/* Another user of the node can hold the lookup slots. */
 	session_dht_schedule(s);
@@ -471,7 +479,8 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 		/* Refill peers from peerdb if below cap */
 		int need_peers = 0;
 		while (mbt_torrent_peer_count(st->torrent) +
-		       mbt_peerdb_count(mbt_torrent_peerdb(st->torrent), MBT_PEERDB_CONNECTING) < s->max_peers) {
+		       mbt_peerdb_count(mbt_torrent_peerdb(st->torrent), MBT_PEERDB_CONNECTING) < s->max_peers &&
+		       room > 0) {
 			struct mbt_peer_entry *pe = mbt_peerdb_select(mbt_torrent_peerdb(st->torrent));
 			if (!pe) {
 				need_peers = 1;
@@ -479,6 +488,7 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 			}
 			pe->state = MBT_PEERDB_CONNECTING;
 			mbt_session_add_peer(s, st->ih, pe->addr, pe->port, pe->source, pe->flags);
+			room--;
 		}
 
 		/* Peerdb exhausted and no active peers — fire one early re-announce */
@@ -1068,6 +1078,37 @@ pending_utp_event(struct mbt_conn *c, int err, void *v)
 	pending_utp_accept_free(pa, 1);
 }
 
+/* Sockets for peers now: connected peers, dials and accepts. */
+static int
+session_conn_count(struct mbt_session *s)
+{
+	struct session_torrent *st;
+	struct pending_connect *pc;
+	struct pending_utp_connect *uc;
+	struct pending_utp_accept *ua;
+	struct pending_accept *ta;
+	int n = 0;
+
+	STAILQ_FOREACH(st, &s->torrents, next)
+		n += mbt_torrent_peer_count(st->torrent);
+	STAILQ_FOREACH(pc, &s->pending, next)
+		n++;
+	STAILQ_FOREACH(uc, &s->pending_utp, next)
+		n++;
+	LIST_FOREACH(ua, &s->pending_accepts, next)
+		n++;
+	LIST_FOREACH(ta, &s->pending_tcp_accepts, next)
+		n++;
+	return n;
+}
+
+/* The session holds max_connections sockets for peers. */
+static int
+session_at_cap(struct mbt_session *s)
+{
+	return s->max_connections > 0 && session_conn_count(s) >= s->max_connections;
+}
+
 static void
 utp_accept_cb(struct mbt_utp_ctx *ctx, struct mbt_conn *conn,
               const struct sockaddr *addr, socklen_t addrlen, void *arg)
@@ -1075,6 +1116,11 @@ utp_accept_cb(struct mbt_utp_ctx *ctx, struct mbt_conn *conn,
 	struct mbt_session *s = arg;
 	(void)ctx; (void)addr; (void)addrlen;
 
+	if (session_at_cap(s)) {
+		s->accepts_capped++;
+		mbt_conn_free(conn);
+		return;
+	}
 	struct pending_utp_accept *pa = calloc(1, sizeof(*pa));
 	if (!pa) { mbt_conn_free(conn); return; }
 	pa->session = s;
@@ -1130,6 +1176,11 @@ listen_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	if (cfd < 0)
 		return;
 
+	if (session_at_cap(s)) {
+		s->accepts_capped++;
+		close(cfd);
+		return;
+	}
 	struct pending_accept *pa = calloc(1, sizeof(*pa));
 	if (!pa) { close(cfd); return; }
 	pa->session = s;
@@ -1279,6 +1330,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	if (!s->timers.dht_retry) s->timers.dht_retry = 10;
 	if (!s->timers.tracker_min_interval) s->timers.tracker_min_interval = 5;
 	s->max_peers = cfg->max_peers ? cfg->max_peers : 30;
+	s->max_connections = cfg->max_connections > 0 ? cfg->max_connections : 0;
 	s->max_pieces_per_peer = cfg->max_pieces_per_peer ? cfg->max_pieces_per_peer : 4;
 	s->min_peers_before_download = cfg->min_peers_before_download;
 	s->reqq = cfg->reqq ? cfg->reqq : 500;
@@ -1929,6 +1981,9 @@ mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out)
 	out->lsd_peers = s->lsd_peers;
 	out->bytes_downloaded = mbt_session_bytes_downloaded(s);
 	out->bytes_uploaded = mbt_session_bytes_uploaded(s);
+	out->connections = session_conn_count(s);
+	out->dials_capped = s->dials_capped;
+	out->accepts_capped = s->accepts_capped;
 }
 
 int
@@ -3084,6 +3139,10 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 	}
 	if (mbt_torrent_peer_count(st->torrent) + pending >= s->max_peers)
 		return 0;
+	if (session_at_cap(s)) {
+		s->dials_capped++;
+		return 0;
+	}
 
 	/* Skip self-connect (our own external address via PCP, yourip, or a
 	 * previous self connection) */

@@ -78,6 +78,8 @@ removed torrent.
   - `upload_rate`, `download_rate`: bytes per second, 0 for no limit.
   - `encryption`: `"prefer"` (default), `"require"` or `"disable"`. See
     `enum mbt_encryption`.
+  - `max_connections`: peer sockets of the whole session: peers, dials and
+    accepts (default 0, no limit).
   - `max_peers`, `max_pieces_per_peer`, `min_peers_before_download`, `reqq`,
     `max_pipeline`, `utp_window_pkts`: see `struct mbt_session_config`.
   - `http`: default true in builds with libcurl. false stops HTTP and HTTPS
@@ -163,7 +165,9 @@ reference. A session that the collector frees stops its transfers.
   raise "session is closed". `d:close()` on this handle does nothing.
 - `s:stats()` returns `torrents`, `dht_nodes` (nil with DHT off),
   `lsd_announces` (LSD packets from other clients), `lsd_peers` (peers in them
-  for our torrents), `bytes_downloaded` and `bytes_uploaded`.
+  for our torrents), `bytes_downloaded`, `bytes_uploaded`, `connections`
+  (peer sockets now), and `dials_capped` and `accepts_capped` (the dials and
+  accepts that `max_connections` stopped).
 - `s:dht_bootstrap(addr, port)`, `s:reannounce()`.
 - `s:stop_announce()` sends event=stopped for all torrents, and returns the
   replies to wait for. `s:stops_pending()` counts them. Wait a short time

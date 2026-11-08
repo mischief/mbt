@@ -98,6 +98,11 @@ local function check()
 	s3:disable_lsd()
 	s3:close()
 
+	-- max_connections and its counters.
+	assert(not pcall(mbt.session, {max_connections = -1}))
+	local cs = assert(mbt.session{port = 0, max_connections = 4}):stats()
+	assert(cs.connections == 0 and cs.dials_capped == 0 and cs.accepts_capped == 0)
+
 	-- pcp_status with PCP off.
 	local ps = assert(mbt.session{port = 0}):pcp_status()
 	assert(ps.enabled == false and ps.gateway == nil and ps.result == nil)

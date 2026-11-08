@@ -63,6 +63,7 @@ struct mbt_session_config {
 	int disable_tcp;       /* don't accept/dial TCP peers */
 	int disable_utp;       /* don't start uTP context, don't dial uTP peers */
 	int max_peers;         /* max peers per torrent (0 = default 30) */
+	int max_connections;   /* peers, dials and accepts in all torrents; 0 = no limit */
 	int max_pieces_per_peer; /* active pieces per peer (0 = default 4) */
 	int min_peers_before_download; /* hold off requesting until this many peers connected (0 = off) */
 	int reqq;              /* max outstanding requests we accept (0 = don't advertise) */
@@ -184,6 +185,9 @@ struct mbt_session_stats {
 	uint64_t lsd_peers;       /* peers in them for our torrents */
 	uint64_t bytes_downloaded;
 	uint64_t bytes_uploaded;
+	int connections;          /* peers, dials and accepts now */
+	uint64_t dials_capped;    /* dials not made at max_connections */
+	uint64_t accepts_capped;  /* accepts closed at max_connections */
 };
 MBT_API void mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out);
 /* Fill out[MBT_SOURCE_COUNT], indexed by enum mbt_peer_source. */
