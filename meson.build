@@ -240,7 +240,7 @@ endif
 # Installed binaries find libmbt in a non-system prefix.
 mbt_rpath = get_option('prefix') == '/usr' ? '' : get_option('prefix') / get_option('libdir')
 executable('mbt-lsd', 'tools/mbt-lsd.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
-executable('mbt-torrent', 'tools/mbt-torrent.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
+mbt_torrent_exe = executable('mbt-torrent', 'tools/mbt-torrent.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
 executable('mbt-dht', 'tools/mbt-dht.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
 mbt_dhtd_exe = executable('mbt-dhtd', 'tools/mbt-dhtd.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
 mbt_dht_check_exe = executable('mbt-dht-check', 'tools/mbt-dht-check.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
@@ -249,7 +249,8 @@ mbt_tracker_exe = executable('mbt-tracker', 'tools/mbt-tracker.c', link_with: [l
 test('tracker_daemon', find_program('test/tracker_daemon_test.sh'), args: [mbt_tracker_exe], timeout: 30)
 
 if libcurl_dep.found()
-  executable('mbt-get', 'tools/mbt-get.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
+  mbt_get_exe = executable('mbt-get', 'tools/mbt-get.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
+  test('mbt_get', find_program('test/mbt_get_test.sh'), args: [mbt_get_exe, mbt_torrent_exe], timeout: 20)
 endif
 
 # Fuzz

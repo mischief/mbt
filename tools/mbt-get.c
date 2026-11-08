@@ -128,11 +128,12 @@ on_signal(int sig)
 static void
 usage(const char *prog)
 {
-	fprintf(stderr, "usage: %s [-dRqDPSLTU] [-e mode] [-l port] [-o dir] [-p max_peers] [-r KB/s] [-s strategy] [-w url] [-W pkts] <file.torrent | magnet:?... | infohash>\n", prog);
+	fprintf(stderr, "usage: %s [-dFRqDPSLTU] [-e mode] [-l port] [-o dir] [-p max_peers] [-r KB/s] [-s strategy] [-w url] [-W pkts] <file.torrent | magnet:?... | infohash>\n", prog);
 	fprintf(stderr, "  -d            enable debug logging\n");
 	fprintf(stderr, "  -R            enable trace logging (all components, very verbose)\n");
 	fprintf(stderr, "  -q            suppress progress output\n");
 	fprintf(stderr, "  -D            enable DHT\n");
+	fprintf(stderr, "  -F            no fallback public trackers\n");
 	fprintf(stderr, "  -L            disable LSD (Local Service Discovery)\n");
 	fprintf(stderr, "  -P            enable PCP port mapping\n");
 	fprintf(stderr, "  -S            seed after download completes\n");
@@ -160,6 +161,7 @@ main(int argc, char *argv[])
 	int disable_tcp = 0;
 	int disable_utp = 0;
 	int no_lsd = 0;
+	int no_fallback = 0;
 	int use_dht = 0;
 	int use_pcp = 0;
 	int max_peers = 0;
@@ -171,7 +173,7 @@ main(int argc, char *argv[])
 	const char *webseeds[16];
 	int nwebseeds = 0;
 
-	while ((ch = getopt(argc, argv, "dhqDPSLRTUe:l:o:p:r:s:w:W:")) != -1) {
+	while ((ch = getopt(argc, argv, "dhqDFPSLRTUe:l:o:p:r:s:w:W:")) != -1) {
 		switch (ch) {
 		case 'w':
 			if (nwebseeds == 16)
@@ -201,6 +203,9 @@ main(int argc, char *argv[])
 			break;
 		case 'D':
 			use_dht = 1;
+			break;
+		case 'F':
+			no_fallback = 1;
 			break;
 		case 'P':
 			use_pcp = 1;
@@ -321,7 +326,7 @@ main(int argc, char *argv[])
 
 	/* Inject fallback public trackers */
 	struct mbt_torrent *t = mbt_session_torrent_first(session);
-	if (t)
+	if (t && !no_fallback)
 		mbt_session_add_tracker_fallbacks(session, t);
 	for (int i = 0; t && i < nwebseeds; i++) {
 		rv = mbt_torrent_add_webseed(t, webseeds[i]);
