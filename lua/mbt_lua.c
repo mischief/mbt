@@ -22,6 +22,7 @@
 
 #include "mbt/be.h"
 #include "mbt/dht.h"
+#include "mbt/ed25519.h"
 #include "mbt/event.h"
 #include "mbt/hex.h"
 #include "mbt/infohash.h"
@@ -54,6 +55,14 @@
 /* User values of a session. */
 #define UV_ON_COMPLETE 1
 #define UV_ON_ERROR 2
+#define UV_DHT 3                 /* the s:dht() handle */
+#define SESSION_UVS 3
+#define SET_INT(k, v) \
+	do { lua_pushinteger(L, (lua_Integer)(v)); lua_setfield(L, -2, (k)); } while (0)
+#define SET_BOOL(k, v) \
+	do { lua_pushboolean(L, (v)); lua_setfield(L, -2, (k)); } while (0)
+#define SET_STR(k, v) \
+	do { lua_pushstring(L, (v)); lua_setfield(L, -2, (k)); } while (0)
 #define TORRENT_META "mbt.torrent"
 #define CTX_META "mbt.ctx"
 #define CTX_KEY "mbt.context"
@@ -303,11 +312,14 @@ struct lstorage {
  * that captures the session forms a cycle the collector can free.
  * SESSIONS_KEY maps each lsession to its userdata, weakly, for delivery.
  */
+struct ldht;
+
 struct lsession {
 	struct cctx *c;
 	struct mbt_session *s;
 	char *dir;
 	TAILQ_HEAD(, lwaiter) waiters;
+	struct ldht *dht;            /* the s:dht() handle, in UV_DHT */
 };
 
 struct ltorrent {
@@ -384,14 +396,32 @@ struct llookup {
 	bool is_query;                /* d:query, with reply or errnum */
 	struct mbt_be_value *reply;
 	int errnum;
+	bool is_item;                 /* d:search, d:search_mutable or a publish */
+	bool is_publish;
+	int n;                        /* items found, or nodes that took the put */
+	uint8_t *raw;                 /* the newest item: v bencoded */
+	size_t rawlen;
+	int64_t seq;
+	bool has_k;
+	uint8_t k[MBT_DHT_PUBKEY_LEN];
+	uint8_t sig[MBT_DHT_SIG_LEN];
+	char salt[64];
+	size_t saltlen;
 };
 
+/*
+ * A DHT handle. One from mbt.dht owns its node. One from s:dht() has ls set:
+ * it finds the session's node at each call, and never frees it.
+ */
 struct ldht {
 	struct cctx *c;
 	struct mbt_dht *d;
+	struct lsession *ls;
 	TAILQ_HEAD(, llookup) pending;
 	bool in_verify;  /* the verify function runs, under libmbt */
 };
+
+static void dht_pending_end(struct ldht *ld, bool resume, const char *err);
 
 /* Push a parsed bencode value. Dict keys and strings stay binary safe. */
 static void
@@ -426,6 +456,34 @@ be_push(lua_State *L, struct mbt_be_value *v)
 	}
 }
 
+/* {v = value, raw = bencoded v}, and k, seq, sig and salt if mutable. */
+static void
+item_table(lua_State *L, struct llookup *l)
+{
+	struct mbt_be_value *v = NULL;
+
+	lua_createtable(L, 0, 6);
+	if (mbt_be_value_parse(l->raw, l->rawlen, &v) > 0) {
+		be_push(L, v);
+		mbt_be_unref(v);
+		lua_setfield(L, -2, "v");
+	}
+	lua_pushlstring(L, (const char *)l->raw, l->rawlen);
+	lua_setfield(L, -2, "raw");
+	if (!l->has_k)
+		return;
+	lua_pushlstring(L, (const char *)l->k, MBT_DHT_PUBKEY_LEN);
+	lua_setfield(L, -2, "k");
+	lua_pushinteger(L, l->seq);
+	lua_setfield(L, -2, "seq");
+	lua_pushlstring(L, (const char *)l->sig, MBT_DHT_SIG_LEN);
+	lua_setfield(L, -2, "sig");
+	if (l->saltlen > 0) {
+		lua_pushlstring(L, l->salt, l->saltlen);
+		lua_setfield(L, -2, "salt");
+	}
+}
+
 static void
 deliver_lookup(struct cctx *c, struct llookup *l)
 {
@@ -445,6 +503,20 @@ deliver_lookup(struct cctx *c, struct llookup *l)
 	} else if (l->is_query) {
 		be_push(co, l->reply);
 		mbt_be_unref(l->reply);
+	} else if (l->is_publish) {
+		lua_pushinteger(co, l->n);
+		if (l->raw != NULL) {
+			lua_pushlstring(co, (const char *)l->raw, l->rawlen);
+			n = 2;
+		}
+	} else if (l->is_item) {
+		if (l->raw == NULL) {
+			lua_pushnil(co);
+			lua_pushstring(co, "not found");
+			n = 2;
+		} else {
+			item_table(co, l);
+		}
 	} else {
 		lua_createtable(co, (int)l->count, 0);
 		for (size_t i = 0; i < l->count; i++) {
@@ -457,6 +529,7 @@ deliver_lookup(struct cctx *c, struct llookup *l)
 		}
 	}
 	free(l->peers);
+	free(l->raw);
 	wait_end(&l->w, n);
 	free(l);
 }
@@ -730,6 +803,8 @@ session_close(struct lsession *ls, bool resume)
 		return;
 	mbt_session_free(ls->s);
 	ls->s = NULL;
+	if (ls->dht != NULL)
+		dht_pending_end(ls->dht, resume, "session closed");
 	done_forget(ls, NULL);
 	if (resume) {
 		waiters_ready(ls, NULL, "session closed", WAIT_ALL);
@@ -929,7 +1004,7 @@ l_session(lua_State *L)
 	cfg.dht_no_bootstrap = lua_istable(L, -1) || (lua_isboolean(L, -1) && !lua_toboolean(L, -1));
 	lua_pop(L, 1);
 
-	ls = lua_newuserdatauv(L, sizeof(*ls), 2);
+	ls = lua_newuserdatauv(L, sizeof(*ls), SESSION_UVS);
 	memset(ls, 0, sizeof(*ls));
 	ls->c = c;
 	TAILQ_INIT(&ls->waiters);
@@ -977,6 +1052,10 @@ l_session(lua_State *L)
 		if (opt_int(L, 1, "http_low_speed", 0) > 0)
 			mbt_http_curl_set_low_speed(http, (long)opt_int(L, 1, "http_low_speed", 0),
 			                            (long)opt_int(L, 1, "http_low_speed_sec", 30));
+		lua_getfield(L, 1, "http_max_host_conns");
+		if (!lua_isnil(L, -1))
+			mbt_http_curl_set_max_host_conns(http, (long)opt_int(L, 1, "http_max_host_conns", 0));
+		lua_pop(L, 1);
 		cfg.http = mbt_http_curl_fn;
 		cfg.http_arg = http;
 		cfg.http_range = mbt_http_curl_range_fn;
@@ -1211,7 +1290,11 @@ l_session_enable_dht(lua_State *L)
 static int
 l_session_disable_dht(lua_State *L)
 {
-	mbt_session_disable_dht(check_session(L, 1)->s);
+	struct lsession *ls = check_session(L, 1);
+
+	mbt_session_disable_dht(ls->s);
+	if (ls->dht != NULL)
+		dht_pending_end(ls->dht, true, "dht closed");
 	return 0;
 }
 
@@ -1269,6 +1352,24 @@ l_session_bytes_by_source(lua_State *L)
 
 	mbt_session_bytes_by_source(check_session(L, 1)->s, b);
 	push_by_source(L, b);
+	return 1;
+}
+
+/* s:stats(): counts for the whole session. dht_nodes is nil when DHT is off. */
+static int
+l_session_stats(lua_State *L)
+{
+	struct mbt_session_stats st;
+
+	mbt_session_stats(check_session(L, 1)->s, &st);
+	lua_createtable(L, 0, 6);
+	SET_INT("torrents", st.torrents);
+	if (st.dht_nodes >= 0)
+		SET_INT("dht_nodes", st.dht_nodes);
+	SET_INT("lsd_announces", st.lsd_announces);
+	SET_INT("lsd_peers", st.lsd_peers);
+	SET_INT("bytes_downloaded", st.bytes_downloaded);
+	SET_INT("bytes_uploaded", st.bytes_uploaded);
 	return 1;
 }
 
@@ -1499,13 +1600,6 @@ l_has_metadata(lua_State *L)
 	return 1;
 }
 
-#define SET_INT(k, v) \
-	do { lua_pushinteger(L, (lua_Integer)(v)); lua_setfield(L, -2, (k)); } while (0)
-#define SET_BOOL(k, v) \
-	do { lua_pushboolean(L, (v)); lua_setfield(L, -2, (k)); } while (0)
-#define SET_STR(k, v) \
-	do { lua_pushstring(L, (v)); lua_setfield(L, -2, (k)); } while (0)
-
 static int
 l_stats(lua_State *L)
 {
@@ -1677,6 +1771,34 @@ l_trackers(lua_State *L)
 	lua_createtable(L, n, 0);
 	for (i = 0; i < n; i++) {
 		lua_pushstring(L, mbt_session_torrent_tracker(ls->s, t, i));
+		lua_rawseti(L, -2, i + 1);
+	}
+	return 1;
+}
+
+/* t:tracker_status(): one table per tracker, in the order of t:trackers(). */
+static int
+l_tracker_status(lua_State *L)
+{
+	struct lsession *ls;
+	struct mbt_torrent *t = check_torrent(L, 1, &ls);
+	struct mbt_tracker_status ts;
+	int n = mbt_session_torrent_tracker_count(ls->s, t);
+
+	lua_createtable(L, n, 0);
+	for (int i = 0; i < n; i++) {
+		if (mbt_session_torrent_tracker_status(ls->s, t, i, &ts) < 0)
+			break;
+		lua_createtable(L, 0, 8);
+		SET_STR("url", ts.url);
+		SET_INT("last_announce", ts.last_announce);
+		SET_INT("last_reply", ts.last_reply);
+		if (ts.error != 0)
+			SET_STR("error", strerror(-ts.error));
+		SET_INT("failures", ts.failures);
+		SET_INT("interval", ts.interval);
+		SET_INT("peers", ts.peers);
+		SET_BOOL("pending", ts.pending);
 		lua_rawseti(L, -2, i + 1);
 	}
 	return 1;
@@ -1979,6 +2101,12 @@ check_dht(lua_State *L, int idx)
 {
 	struct ldht *ld = luaL_checkudata(L, idx, DHT_META);
 
+	if (ld->ls != NULL) {
+		if (ld->ls->s == NULL)
+			luaL_error(L, "mbt: session is closed");
+		if ((ld->d = mbt_session_dht(ld->ls->s)) == NULL)
+			luaL_error(L, "mbt: dht is off");
+	}
 	if (ld->d == NULL)
 		luaL_error(L, "mbt: dht is closed");
 	return ld;
@@ -1994,26 +2122,37 @@ lookup_queue(struct llookup *l)
 	wake(ld->c);
 }
 
-/* With resume set, pending lookups get an error, as in session_close. */
+/*
+ * Call after the node is freed. A search or publish has moved on already,
+ * since a freed node ends them. The rest get err, or go without resume.
+ */
 static void
-dht_close(struct ldht *ld, bool resume)
+dht_pending_end(struct ldht *ld, bool resume, const char *err)
 {
 	struct llookup *l;
 
-	if (ld->d == NULL)
-		return;
-	mbt_dht_free(ld->d);
-	ld->d = NULL;
 	while ((l = TAILQ_FIRST(&ld->pending)) != NULL) {
 		if (resume) {
-			l->err = "dht closed";
+			l->err = err;
 			lookup_queue(l);
 		} else {
 			TAILQ_REMOVE(&ld->pending, l, entries);
 			free(l->peers);
+			free(l->raw);
 			free(l);
 		}
 	}
+}
+
+/* With resume set, pending lookups get an error, as in session_close. */
+static void
+dht_close(struct ldht *ld, bool resume)
+{
+	if (ld->ls != NULL || ld->d == NULL)
+		return;
+	mbt_dht_free(ld->d);
+	ld->d = NULL;
+	dht_pending_end(ld, resume, "dht closed");
 }
 
 static int
@@ -2030,8 +2169,39 @@ l_dht_close(lua_State *L)
 
 	if (ld->in_verify)
 		return luaL_error(L, "mbt: cannot close a dht in its verify function");
+	/* This does nothing for a handle from s:dht(): the session owns that node. */
 	dht_close(ld, true);
 	return 0;
+}
+
+/* s:dht(): a handle on the session's node, or nil when DHT is off. */
+static int
+l_session_dht(lua_State *L)
+{
+	struct lsession *ls = check_session(L, 1);
+	struct ldht *ld;
+
+	if (mbt_session_dht(ls->s) == NULL) {
+		lua_pushnil(L);
+		lua_pushstring(L, "dht is off");
+		return 2;
+	}
+	if (lua_getiuservalue(L, 1, UV_DHT) == LUA_TUSERDATA)
+		return 1;
+	lua_pop(L, 1);
+	ld = lua_newuserdatauv(L, sizeof(*ld), 1);
+	memset(ld, 0, sizeof(*ld));
+	ld->c = ls->c;
+	ld->ls = ls;
+	TAILQ_INIT(&ld->pending);
+	luaL_setmetatable(L, DHT_META);
+	/* Each holds the other, so the session lives as long as the handle. */
+	lua_pushvalue(L, 1);
+	lua_setiuservalue(L, -2, 1);
+	lua_pushvalue(L, -1);
+	lua_setiuservalue(L, 1, UV_DHT);
+	ls->dht = ld;
+	return 1;
 }
 
 /*
@@ -2491,6 +2661,49 @@ push_target(lua_State *L, const uint8_t target[NODE_ID_LEN])
 	lua_pushstring(L, hex);
 }
 
+/* mbt.ed25519_public_key(seed): the 32-byte key of a 32-byte seed. */
+static int
+l_ed25519_public_key(lua_State *L)
+{
+	size_t len;
+	const char *seed = luaL_checklstring(L, 1, &len);
+	uint8_t pk[MBT_ED25519_KEY_LEN];
+
+	luaL_argcheck(L, len == MBT_ED25519_KEY_LEN, 1, "seed must be 32 bytes");
+	mbt_ed25519_public_key(pk, (const uint8_t *)seed);
+	lua_pushlstring(L, (const char *)pk, sizeof(pk));
+	return 1;
+}
+
+/* mbt.ed25519_sign(seed, msg): a 64-byte signature. */
+static int
+l_ed25519_sign(lua_State *L)
+{
+	size_t len, mlen;
+	const char *seed = luaL_checklstring(L, 1, &len);
+	const char *msg = luaL_checklstring(L, 2, &mlen);
+	uint8_t sig[MBT_ED25519_SIG_LEN];
+
+	luaL_argcheck(L, len == MBT_ED25519_KEY_LEN, 1, "seed must be 32 bytes");
+	mbt_ed25519_sign(sig, (const uint8_t *)seed, msg, mlen);
+	lua_pushlstring(L, (const char *)sig, sizeof(sig));
+	return 1;
+}
+
+/* mbt.ed25519_verify(pk, sig, msg): false for a wrong length, never an error. */
+static int
+l_ed25519_verify(lua_State *L)
+{
+	size_t pklen, siglen, mlen;
+	const char *pk = luaL_checklstring(L, 1, &pklen);
+	const char *sig = luaL_checklstring(L, 2, &siglen);
+	const char *msg = luaL_checklstring(L, 3, &mlen);
+
+	lua_pushboolean(L, pklen == MBT_ED25519_KEY_LEN && siglen == MBT_ED25519_SIG_LEN &&
+	    mbt_ed25519_verify((const uint8_t *)pk, (const uint8_t *)sig, msg, mlen));
+	return 1;
+}
+
 /* mbt.sha1(bytes): the digest in hex. */
 static int
 l_sha1(lua_State *L)
@@ -2593,6 +2806,184 @@ l_dht_get(lua_State *L)
 	if ((rv = mbt_dht_get_item(ld->d, target, item_push, L)) < 0)
 		return fail(L, rv);
 	return 1;
+}
+
+/* Runs inside libmbt: keep a copy of the newest item. */
+static void
+item_found_cb(const struct mbt_dht_item *it, void *arg)
+{
+	struct llookup *l = arg;
+	uint8_t *raw = malloc(it->vlen);
+
+	if (raw == NULL)
+		return;
+	memcpy(raw, it->v, it->vlen);
+	free(l->raw);
+	l->raw = raw;
+	l->rawlen = it->vlen;
+	l->seq = it->seq;
+	if (it->sig != NULL)
+		memcpy(l->sig, it->sig, MBT_DHT_SIG_LEN);
+}
+
+static void
+item_done_cb(int err, int n, void *arg)
+{
+	struct llookup *l = arg;
+
+	l->n = n;
+	if (err == -ECANCELED)
+		l->err = "dht closed";
+	else
+		l->errnum = -err;
+	lookup_queue(l);
+}
+
+/* A new item lookup on ld->pending, or NULL with an error pushed. */
+static struct llookup *
+item_begin(lua_State *L, struct ldht *ld, bool publish)
+{
+	struct llookup *l = calloc(1, sizeof(*l));
+
+	if (l == NULL) {
+		luaL_error(L, "mbt: out of memory");
+		return NULL;
+	}
+	if (wait_begin(ld->c, L, &l->w) < 0) {
+		free(l);
+		luaL_error(L, "mbt: call this inside mbt.run");
+		return NULL;
+	}
+	l->ld = ld;
+	l->is_item = true;
+	l->is_publish = publish;
+	TAILQ_INSERT_TAIL(&ld->pending, l, entries);
+	return l;
+}
+
+/* Yield for the result, or undo item_begin when the call failed. */
+static int
+item_wait(lua_State *L, struct llookup *l, int rv)
+{
+	if (rv < 0) {
+		TAILQ_REMOVE(&l->ld->pending, l, entries);
+		luaL_unref(l->ld->c->L, LUA_REGISTRYINDEX, l->w.ref);
+		free(l->raw);
+		free(l);
+		return fail(L, rv);
+	}
+	return lua_yieldk(L, 0, lua_gettop(L), wait_k);
+}
+
+/* The k and salt fields of the table at idx. */
+static void
+item_key(lua_State *L, int idx, struct llookup *l, const char **k)
+{
+	size_t klen;
+	const char *salt;
+
+	lua_getfield(L, idx, "k");
+	*k = luaL_checklstring(L, -1, &klen);
+	luaL_argcheck(L, klen == MBT_DHT_PUBKEY_LEN, idx, "k must be 32 bytes");
+	lua_getfield(L, idx, "salt");
+	salt = luaL_optlstring(L, -1, NULL, &l->saltlen);
+	luaL_argcheck(L, l->saltlen <= sizeof(l->salt), idx, "salt is over 64 bytes");
+	if (l->saltlen > 0)
+		memcpy(l->salt, salt, l->saltlen);
+	memcpy(l->k, *k, MBT_DHT_PUBKEY_LEN);
+	l->has_k = true;
+	lua_pop(L, 2);
+}
+
+/* d:search(target): ask the network for an immutable item. */
+static int
+l_dht_search(lua_State *L)
+{
+	struct ldht *ld = check_dht(L, 1);
+	uint8_t target[NODE_ID_LEN];
+	struct llookup *l;
+
+	parse_node_id(L, 2, target);
+	l = item_begin(L, ld, false);
+	return item_wait(L, l, mbt_dht_search_immutable(ld->d, target, item_found_cb,
+	    item_done_cb, l));
+}
+
+/*
+ * d:search_mutable{k, salt}: the newest item with a good signature, as
+ * {v, raw, k, seq, sig, salt}. raw is the bencoded v that the signature covers.
+ */
+static int
+l_dht_search_mutable(lua_State *L)
+{
+	struct ldht *ld = check_dht(L, 1);
+	struct llookup *l;
+	const char *k;
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	l = item_begin(L, ld, false);
+	item_key(L, 2, l, &k);
+	return item_wait(L, l, mbt_dht_search_mutable(ld->d, (const uint8_t *)k, l->salt,
+	    l->saltlen, item_found_cb, item_done_cb, l));
+}
+
+/* d:publish(value): store and put an immutable item. Returns nodes, target. */
+static int
+l_dht_publish(lua_State *L)
+{
+	struct ldht *ld = check_dht(L, 1);
+	uint8_t target[NODE_ID_LEN];
+	struct llookup *l;
+	const char *enc;
+	size_t len;
+	int rv;
+
+	luaL_checkany(L, 2);
+	if ((rv = bencode_push(L, 2)) < 0)
+		return fail(L, rv);
+	enc = lua_tolstring(L, -1, &len);
+	mbt_dht_immutable_target(enc, len, target);
+	l = item_begin(L, ld, true);
+	/* raw carries the target in hex, to return with the count. */
+	if ((l->raw = malloc(NODE_ID_LEN * 2 + 1)) != NULL) {
+		mbt_hex_encode(target, NODE_ID_LEN, (char *)l->raw, NODE_ID_LEN * 2 + 1);
+		l->rawlen = NODE_ID_LEN * 2;
+	}
+	return item_wait(L, l, mbt_dht_publish_immutable(ld->d, enc, len, item_done_cb, l));
+}
+
+/*
+ * d:publish_mutable{k, sig, seq, v | raw, salt}: put an item that is signed
+ * already. raw, if set, is the bencoded v as signed. Returns the nodes.
+ */
+static int
+l_dht_publish_mutable(lua_State *L)
+{
+	struct ldht *ld = check_dht(L, 1);
+	struct llookup *l;
+	const char *k, *sig, *enc;
+	size_t siglen, len;
+	lua_Integer seq;
+	int rv;
+
+	luaL_checktype(L, 2, LUA_TTABLE);
+	lua_getfield(L, 2, "sig");
+	sig = luaL_checklstring(L, -1, &siglen);
+	luaL_argcheck(L, siglen == MBT_DHT_SIG_LEN, 2, "sig must be 64 bytes");
+	lua_getfield(L, 2, "seq");
+	seq = luaL_checkinteger(L, -1);
+	lua_getfield(L, 2, "raw");
+	if (lua_isnil(L, -1)) {
+		lua_pop(L, 1);
+		lua_getfield(L, 2, "v");
+		if ((rv = bencode_push(L, -1)) < 0)
+			return fail(L, rv);
+	}
+	enc = luaL_checklstring(L, -1, &len);
+	l = item_begin(L, ld, true);
+	item_key(L, 2, l, &k);
+	return item_wait(L, l, mbt_dht_publish_mutable(ld->d, (const uint8_t *)k,
+	    (const uint8_t *)sig, seq, l->salt, l->saltlen, enc, len, item_done_cb, l));
 }
 
 /* d:id(): our node id in hex. */
@@ -3235,6 +3626,7 @@ static const luaL_Reg session_methods[] = {
     {"dht_port", l_session_dht_port},
     {"dht_bootstrap", l_session_dht_bootstrap},
     {"enable_dht", l_session_enable_dht},
+    {"dht", l_session_dht},
     {"disable_dht", l_session_disable_dht},
     {"enable_lsd", l_session_enable_lsd},
     {"disable_lsd", l_session_disable_lsd},
@@ -3243,6 +3635,7 @@ static const luaL_Reg session_methods[] = {
     {"bytes_downloaded", l_session_bytes_downloaded},
     {"bytes_uploaded", l_session_bytes_uploaded},
     {"bytes_by_source", l_session_bytes_by_source},
+    {"stats", l_session_stats},
     {"reannounce", l_session_reannounce},
     {"set_upload_rate", l_session_set_upload_rate},
     {"set_download_rate", l_session_set_download_rate},
@@ -3266,6 +3659,7 @@ static const luaL_Reg torrent_methods[] = {
     {"peers", l_peers},
     {"files", l_files},
     {"trackers", l_trackers},
+    {"tracker_status", l_tracker_status},
     {"add_tracker", l_add_tracker},
     {"add_webseed", l_add_webseed},
     {"set_no_upload", l_set_no_upload},
@@ -3299,6 +3693,10 @@ static const luaL_Reg dht_methods[] = {
     {"put", l_dht_put},
     {"put_mutable", l_dht_put_mutable},
     {"get", l_dht_get},
+    {"search", l_dht_search},
+    {"search_mutable", l_dht_search_mutable},
+    {"publish", l_dht_publish},
+    {"publish_mutable", l_dht_publish_mutable},
     {"close", l_dht_close},
     {NULL, NULL},
 };
@@ -3321,6 +3719,9 @@ static const luaL_Reg module_fns[] = {
     {"bencode", l_bencode},
     {"bdecode", l_bdecode},
     {"sha1", l_sha1},
+    {"ed25519_public_key", l_ed25519_public_key},
+    {"ed25519_sign", l_ed25519_sign},
+    {"ed25519_verify", l_ed25519_verify},
     {"now_ms", l_now_ms},
     {"run", l_run},
     {"spawn", l_spawn},
@@ -3368,6 +3769,7 @@ ctx_gc(lua_State *L)
 		if (l->reply != NULL)
 			mbt_be_unref(l->reply);
 		free(l->peers);
+		free(l->raw);
 		free(l);
 	}
 	if (c->wake != NULL)

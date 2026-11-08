@@ -393,6 +393,15 @@ mbt_http_curl_set_low_speed(struct mbt_http_curl *c, long bytes_per_sec, long se
 	c->low_speed_sec = sec;
 }
 
+int
+mbt_http_curl_set_max_host_conns(struct mbt_http_curl *c, long n)
+{
+	ASSERT_RETURN(c, -EINVAL);
+	if (n < 0)
+		return -EINVAL;
+	return curl_multi_setopt(c->multi, CURLMOPT_MAX_HOST_CONNECTIONS, n) == CURLM_OK ? 0 : -EINVAL;
+}
+
 static void
 xfer_set_ca(struct xfer *x)
 {

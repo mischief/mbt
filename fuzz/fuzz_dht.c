@@ -75,6 +75,18 @@ on_item(const uint8_t *v, size_t vlen, int64_t seq, const uint8_t *k, void *arg)
 }
 
 static void
+on_found(const struct mbt_dht_item *it, void *arg)
+{
+	(void)it; (void)arg;
+}
+
+static void
+on_result(int err, int n, void *arg)
+{
+	(void)err; (void)n; (void)arg;
+}
+
+static void
 on_node(const uint8_t id[20], const char *addr, uint16_t port, void *arg)
 {
 	(void)id; (void)addr; (void)port; (void)arg;
@@ -87,13 +99,24 @@ run_input(struct mbt_ev *ev, struct mbt_udp_mux *mux, struct mbt_infohash *ih,
 	static const uint8_t node_id[20] = {0x80, 1, 2, 3};
 	struct mbt_dht_config cfg = {.ev = ev, .node_id = node_id, .max_stored = 4, .max_items = 4,
 	    .verify = accept_sig};
-	const uint8_t target[20] = {0};
+	const uint8_t target[MBT_DHT_PUBKEY_LEN] = {0}, sig[MBT_DHT_SIG_LEN] = {0};
 	struct mbt_dht *d;
 
 	if (mbt_dht_new_mux(&d, &cfg, mux) < 0)
 		return;
 	mbt_dht_bootstrap(d, "127.0.0.1", SEED_PORT);
-	mbt_dht_get_peers(d, ih, on_peer, NULL, NULL);
+	/* Replies match the first lookup, so run one kind, picked by the length. */
+	switch (len % 3) {
+	case 0:
+		mbt_dht_get_peers(d, ih, on_peer, NULL, NULL);
+		break;
+	case 1:
+		mbt_dht_search_mutable(d, target, "s", 1, on_found, on_result, NULL);
+		break;
+	default:
+		mbt_dht_publish_mutable(d, target, sig, 1, NULL, 0, "1:x", 3, on_result, NULL);
+		break;
+	}
 
 	while (len >= 3) {
 		size_t n = (size_t)data[1] << 8 | data[2];

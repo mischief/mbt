@@ -1,0 +1,45 @@
+.\" SPDX-License-Identifier: ISC
+.Dd November 7, 2026
+.Dt MBT_ED25519 3
+.Os
+.Sh NAME
+.Nm mbt_ed25519_public_key ,
+.Nm mbt_ed25519_sign ,
+.Nm mbt_ed25519_verify
+.Nd Ed25519 signatures
+.Sh SYNOPSIS
+.In mbt/ed25519.h
+.Ft void
+.Fn mbt_ed25519_public_key "uint8_t pk[32]" "const uint8_t seed[32]"
+.Ft void
+.Fn mbt_ed25519_sign "uint8_t sig[64]" "const uint8_t seed[32]" "const void *msg" "size_t len"
+.Ft int
+.Fn mbt_ed25519_verify "const uint8_t pk[32]" "const uint8_t sig[64]" "const void *msg" "size_t len"
+.Sh DESCRIPTION
+These functions implement Ed25519 as in RFC 8032.
+.Fa seed
+is the 32-byte private key.
+.Pp
+.Fn mbt_ed25519_public_key
+computes the public key of
+.Fa seed .
+.Fn mbt_ed25519_sign
+writes the signature of
+.Fa msg
+to
+.Fa sig .
+Signing needs no random data.
+.Fn mbt_ed25519_verify
+returns 1 for a good signature and 0 for a bad one.
+A signature whose second half is not reduced is bad.
+.Pp
+The DHT uses
+.Fn mbt_ed25519_verify
+for BEP 44 mutable items.
+The signed message is the bencoded salt, if any, then seq and v, with no
+outer dictionary.
+.Sh SEE ALSO
+.Xr mbt 3 ,
+.Xr mbt_dht 3
+.Sh AUTHORS
+.An Nick Owens Aq Mt mischief@offblast.org

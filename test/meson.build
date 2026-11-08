@@ -258,3 +258,7 @@ mse_kat_test = executable('mse_kat_test', 'mse_kat_test.c', link_with: [libmbt],
 test('mse_kat', mse_kat_test)
 accept_timeout_test = executable('accept_timeout_test', 'accept_timeout_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('accept_timeout', accept_timeout_test, timeout: 30)
+ed25519_test = executable('ed25519_test', 'ed25519_test.c', link_with: [libmbt], include_directories: mbt_inc)
+test('ed25519', ed25519_test)
+dht_items_test = executable('dht_items_test', 'dht_items_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('dht_items', dht_items_test, timeout: 60)

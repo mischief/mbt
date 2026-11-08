@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: ISC
+/* BEP 44 items go out to other nodes and come back from a search. */
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "mbt/dht.h"
+#include "mbt/ed25519.h"
+#include "mbt/event.h"
+#include "mbt/hex.h"
+
+#define NODES 6
+#define WAIT_STEPS 2000          /* 20 seconds at 10 ms */
+
+static struct mbt_ev *ev;
+static struct mbt_dht *node[NODES];
+
+struct result {
+	int done, err, n, found;
+	int64_t seq;
+	char v[64];
+};
+
+static void
+found_cb(const struct mbt_dht_item *it, void *arg)
+{
+	struct result *r = arg;
+
+	assert(it->vlen < sizeof(r->v));
+	memcpy(r->v, it->v, it->vlen);
+	r->v[it->vlen] = '\0';
+	r->seq = it->seq;
+	r->found++;
+}
+
+static void
+done_cb(int err, int n, void *arg)
+{
+	struct result *r = arg;
+
+	assert(!r->done);
+	r->done = 1;
+	r->err = err;
+	r->n = n;
+}
+
+static int
+accept_all(const uint8_t k[MBT_DHT_PUBKEY_LEN], const uint8_t sig[MBT_DHT_SIG_LEN],
+           const void *buf, size_t len, void *arg)
+{
+	return 1;
+}
+
+static int
+reject_all(const uint8_t k[MBT_DHT_PUBKEY_LEN], const uint8_t sig[MBT_DHT_SIG_LEN],
+           const void *buf, size_t len, void *arg)
+{
+	return 0;
+}
+
+/* Returns the 10 ms steps it took. */
+static int
+wait_done(struct result *r)
+{
+	int i;
+
+	for (i = 0; i < WAIT_STEPS && !r->done; i++)
+		mbt_ev_step(ev, 10);
+	assert(r->done);
+	return i;
+}
+
+/* The BEP 44 payload: bencoded salt, seq and v, with no outer dict. */
+static void
+sign(uint8_t sig[64], const uint8_t seed[32], const char *salt, int64_t seq, const char *v)
+{
+	char buf[256];
+	int n;
+
+	n = snprintf(buf, sizeof(buf), "4:salt%zu:%s3:seqi%llde1:v%s", strlen(salt), salt,
+	             (long long)seq, v);
+	mbt_ed25519_sign(sig, seed, buf, (size_t)n);
+}
+
+static void
+publish(int at, const uint8_t seed[32], const uint8_t k[32], int64_t seq, const char *v)
+{
+	struct result r = {0};
+	uint8_t sig[64];
+
+	sign(sig, seed, "feed", seq, v);
+	assert(mbt_dht_publish_mutable(node[at], k, sig, seq, "feed", 4, v, strlen(v),
+	                               done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n >= 1);
+}
+
+int
+main(void)
+{
+	uint8_t seed[32], k[32], sig[64], target[20];
+	struct result r = {0};
+
+	assert(mbt_ev_new_default(&ev) == 0);
+	for (int i = 0; i < NODES; i++) {
+		struct mbt_dht_config cfg = {.ev = ev};
+
+		assert(mbt_dht_new(&node[i], &cfg) == 0);
+	}
+	for (int round = 0; round < 3; round++) {
+		for (int i = 0; i < NODES; i++)
+			assert(mbt_dht_bootstrap(node[i], "127.0.0.1",
+			                         mbt_dht_port(node[(i + 1) % NODES])) == 0);
+		for (int i = 0; i < 100; i++)
+			mbt_ev_step(ev, 10);
+	}
+	for (int i = 0; i < NODES; i++)
+		assert(mbt_dht_node_count(node[i]) >= 2);
+
+	assert(mbt_hex_decode(seed, 32, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60") >= 0);
+	mbt_ed25519_public_key(k, seed);
+
+	/* One node publishes, and a search from another node finds it. */
+	publish(1, seed, k, 1, "5:first");
+	assert(mbt_dht_search_mutable(node[NODES - 1], k, "feed", 4, found_cb, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n == 1 && r.seq == 1 && strcmp(r.v, "5:first") == 0);
+
+	/* A node with no key publishes a newer signed item again. */
+	publish(2, seed, k, 2, "6:second");
+	memset(&r, 0, sizeof(r));
+	assert(mbt_dht_search_mutable(node[4], k, "feed", 4, found_cb, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.seq == 2 && strcmp(r.v, "6:second") == 0);
+
+	/* A node that stores anything serves a forged, newer item. Search skips it. */
+	{
+		struct mbt_dht_config cfg = {.ev = ev, .verify = accept_all};
+		struct mbt_dht *liar;
+
+		assert(mbt_dht_new(&liar, &cfg) == 0);
+		memset(sig, 7, sizeof(sig));
+		assert(mbt_dht_put_mutable(liar, k, sig, 99, "feed", 4, "4:fake", 6,
+		                           NULL, NULL) == 0);
+		for (int i = 0; i < NODES; i++)
+			assert(mbt_dht_bootstrap(liar, "127.0.0.1", mbt_dht_port(node[i])) == 0);
+		for (int i = 0; i < 100; i++)
+			mbt_ev_step(ev, 10);
+		memset(&r, 0, sizeof(r));
+		assert(mbt_dht_search_mutable(node[4], k, "feed", 4, found_cb, done_cb, &r) == 0);
+		wait_done(&r);
+		assert(r.err == 0 && r.seq == 2 && strcmp(r.v, "6:second") == 0);
+		mbt_dht_free(liar);
+	}
+
+	/* The wrong salt is another target. */
+	memset(&r, 0, sizeof(r));
+	assert(mbt_dht_search_mutable(node[4], k, "other", 5, found_cb, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n == 0 && r.found == 0);
+
+	/* A bad signature goes nowhere. */
+	sign(sig, seed, "feed", 3, "5:third");
+	sig[0] ^= 1;
+	assert(mbt_dht_publish_mutable(node[2], k, sig, 3, "feed", 4, "5:third", 7,
+	                               done_cb, &r) == -EACCES);
+
+	/* Immutable items, by the hash of the bencoded value. */
+	memset(&r, 0, sizeof(r));
+	assert(mbt_dht_publish_immutable(node[0], "4:head", 6, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n >= 1);
+	mbt_dht_immutable_target("4:head", 6, target);
+	memset(&r, 0, sizeof(r));
+	assert(mbt_dht_search_immutable(node[3], target, found_cb, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n == 1 && r.seq == -1 && strcmp(r.v, "4:head") == 0);
+
+	/* An error reply ends the wait for that node: no 2 s silent timeout. */
+	{
+		struct mbt_dht_config cfg = {.ev = ev, .verify = reject_all};
+		struct mbt_dht *pub, *refuser;
+
+		assert(mbt_dht_new(&pub, &(struct mbt_dht_config){.ev = ev}) == 0);
+		assert(mbt_dht_new(&refuser, &cfg) == 0);
+		assert(mbt_dht_bootstrap(pub, "127.0.0.1", mbt_dht_port(refuser)) == 0);
+		assert(mbt_dht_bootstrap(refuser, "127.0.0.1", mbt_dht_port(pub)) == 0);
+		for (int i = 0; i < 100; i++)
+			mbt_ev_step(ev, 10);
+		sign(sig, seed, "feed", 2, "6:second");
+		memset(&r, 0, sizeof(r));
+		assert(mbt_dht_publish_mutable(pub, k, sig, 2, "feed", 4, "6:second", 8,
+		                               done_cb, &r) == 0);
+		assert(wait_done(&r) < 100);
+		assert(r.err == 0 && r.n == 0);
+		mbt_dht_free(refuser);
+		mbt_dht_free(pub);
+	}
+
+	/* A freed node ends its searches and publishes with -ECANCELED. */
+	{
+		struct result a = {0}, b = {0};
+
+		assert(mbt_dht_search_mutable(node[3], k, "feed", 4, found_cb, done_cb, &a) == 0);
+		sign(sig, seed, "feed", 2, "6:second");
+		assert(mbt_dht_publish_mutable(node[3], k, sig, 2, "feed", 4, "6:second", 8,
+		                               done_cb, &b) == 0);
+		mbt_dht_free(node[3]);
+		node[3] = NULL;
+		assert(a.done && a.err == -ECANCELED);
+		assert(b.done && b.err == -ECANCELED);
+	}
+
+	for (int i = 0; i < NODES; i++)
+		mbt_dht_free(node[i]);
+	mbt_ev_destroy(ev);
+	puts("dht_items: ok");
+	return 0;
+}

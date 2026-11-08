@@ -25,6 +25,9 @@
 .Nm mbt_session_bytes_downloaded ,
 .Nm mbt_session_bytes_uploaded ,
 .Nm mbt_session_bytes_by_source ,
+.Nm mbt_session_stats ,
+.Nm mbt_session_torrent_tracker_status ,
+.Nm mbt_session_dht ,
 .Nm mbt_session_add_tracker ,
 .Nm mbt_session_add_tracker_fallbacks ,
 .Nm mbt_session_disable_dht ,
@@ -90,6 +93,12 @@
 .Fn mbt_session_bytes_uploaded "struct mbt_session *s"
 .Ft void
 .Fn mbt_session_bytes_by_source "struct mbt_session *s" "struct mbt_source_bytes *out"
+.Ft void
+.Fn mbt_session_stats "struct mbt_session *s" "struct mbt_session_stats *out"
+.Ft int
+.Fn mbt_session_torrent_tracker_status "struct mbt_session *s" "struct mbt_torrent *t" "int idx" "struct mbt_tracker_status *out"
+.Ft "struct mbt_dht *"
+.Fn mbt_session_dht "struct mbt_session *s"
 .Ft int
 .Fn mbt_session_add_tracker "struct mbt_session *s" "struct mbt_torrent *t" "const char *url"
 .Ft void
@@ -216,6 +225,21 @@ returns the tracker URL at
 or NULL if
 .Fa idx
 is out of range.
+.Fn mbt_session_torrent_tracker_status
+fills
+.Fa out
+with the state of the tracker at
+.Fa idx :
+the times of the last announce and the last answer, the error of the last
+answer, the bad answers since the last good one, and the interval and peer
+count of the last good answer.
+.Fa pending
+is set while an announce waits for an answer.
+Stopped and completed events do not count.
+It returns
+.Er ENOENT
+for an unknown torrent or a bad
+.Fa idx .
 .Ss Peer discovery
 .Fn mbt_session_enable_dht
 starts the DHT node (BEP 5) on the session's listen port.
@@ -297,6 +321,13 @@ gives the same totals for each peer source, as
 .Fn mbt_torrent_bytes_by_source
 does for one torrent in
 .Xr mbt_torrent 3 .
+.Pp
+.Fn mbt_session_stats
+fills
+.Fa out
+with the number of torrents, the routing table size of the DHT node or \-1
+with DHT off, the LSD packets from other clients, the peers in them for our
+torrents, and the byte totals.
 .Sh DHT BOOTSTRAP
 .Fn mbt_session_enable_dht
 contacts a default node, unless
@@ -328,6 +359,17 @@ returns the actual bound listen port (useful when configured with port 0).
 .Pp
 .Fn mbt_session_dht_port
 returns the UDP port used by the DHT node, or 0 if DHT is not enabled.
+.Pp
+.Fn mbt_session_dht
+returns the DHT node, or NULL if DHT is off, for the calls in
+.Xr mbt_dht 3 .
+Do not free it.
+It stays valid until
+.Fn mbt_session_disable_dht
+or
+.Fn mbt_session_free .
+Its pending searches and publishes then end with
+.Er ECANCELED .
 .Pp
 .Fn mbt_session_enable_dht_local
 enables the DHT node on an already-created session (alternative to enable_dht).

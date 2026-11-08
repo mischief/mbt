@@ -36,7 +36,7 @@ struct mbt_dht_config {
 	int max_items;              /* BEP 44 items stored, up to about 1.3 KB each; default 64 */
 	int peer_ttl;               /* seconds an announce lasts; default 7200 */
 	int send_rate;              /* queries per second; default 50 */
-	mbt_dht_verify_cb verify;   /* NULL = refuse mutable items */
+	mbt_dht_verify_cb verify;   /* NULL = the built-in ed25519 check */
 	void *verify_arg;
 };
 
@@ -122,5 +122,50 @@ MBT_API int mbt_dht_put_mutable(struct mbt_dht *d,
                                 const char *salt, size_t salt_len,
                                 const void *v, size_t vlen,
                                 mbt_dht_done_cb done_cb, void *arg);
+
+/* --- BEP 44 on the network --- */
+
+/* An item from another node. v is bencoded. k and sig are NULL, and seq is -1, if immutable. */
+struct mbt_dht_item {
+	const uint8_t *v;
+	size_t vlen;
+	const uint8_t *k;
+	const uint8_t *sig;
+	int64_t seq;
+};
+typedef void (*mbt_dht_found_cb)(const struct mbt_dht_item *it, void *arg);
+
+/*
+ * The end of a search or publish. err is 0, or -ECANCELED when the node is
+ * freed first. n is the number of items found, or of nodes that took the put.
+ */
+typedef void (*mbt_dht_result_cb)(int err, int n, void *arg);
+
+/*
+ * Ask the nodes closest to the target. found_cb gets each good item: an
+ * immutable value that hashes to the target, or a mutable item with a good
+ * signature and a higher seq than the one before. The last one is the newest.
+ * -EBUSY when all lookup slots are in use. The callbacks must not free d.
+ */
+MBT_API int mbt_dht_search_immutable(struct mbt_dht *d, const uint8_t target[20],
+                                     mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,
+                                     void *arg);
+MBT_API int mbt_dht_search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                                   const char *salt, size_t salt_len,
+                                   mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,
+                                   void *arg);
+
+/*
+ * Store the item here, then put it on the K closest nodes that gave a token.
+ * A mutable item must be signed already: anyone can publish it again without
+ * the key. -EACCES for a bad signature. v is bencoded.
+ */
+MBT_API int mbt_dht_publish_immutable(struct mbt_dht *d, const void *v, size_t vlen,
+                                      mbt_dht_result_cb done_cb, void *arg);
+MBT_API int mbt_dht_publish_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                                    const uint8_t sig[MBT_DHT_SIG_LEN], int64_t seq,
+                                    const char *salt, size_t salt_len,
+                                    const void *v, size_t vlen,
+                                    mbt_dht_result_cb done_cb, void *arg);
 
 #endif

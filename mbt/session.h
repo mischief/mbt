@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <time.h>
 
 #include "peer_source.h"
 #include "storage.h"
@@ -132,6 +133,21 @@ MBT_API struct mbt_torrent *mbt_session_torrent_next(struct mbt_session *s, stru
 MBT_API int mbt_session_torrent_tracker_count(struct mbt_session *s, struct mbt_torrent *t);
 MBT_API const char *mbt_session_torrent_tracker(struct mbt_session *s, struct mbt_torrent *t, int idx);
 MBT_API int mbt_session_add_tracker(struct mbt_session *s, struct mbt_torrent *t, const char *url);
+
+/* The state of one tracker of a torrent. Times are time(NULL) values, 0 for never. */
+struct mbt_tracker_status {
+	const char *url;        /* valid while the torrent is in the session */
+	time_t last_announce;   /* last announce sent, not counting stopped and completed */
+	time_t last_reply;      /* last answer, good or bad */
+	int error;              /* 0, or the -errno of the last answer */
+	int failures;           /* bad answers since the last good one */
+	int interval;           /* seconds, from the last good answer */
+	int peers;              /* peers in the last good answer */
+	int pending;            /* an announce waits for an answer */
+};
+/* -ENOENT for an unknown torrent or a bad idx. */
+MBT_API int mbt_session_torrent_tracker_status(struct mbt_session *s, struct mbt_torrent *t,
+                                               int idx, struct mbt_tracker_status *out);
 MBT_API void mbt_session_add_tracker_fallbacks(struct mbt_session *s, struct mbt_torrent *t);
 
 /* Peer discovery — enable/disable sources */
@@ -152,11 +168,27 @@ MBT_API int mbt_session_stops_pending(struct mbt_session *s);
 /* Totals for this run, from peers. They include removed torrents. */
 MBT_API uint64_t mbt_session_bytes_downloaded(struct mbt_session *s);
 MBT_API uint64_t mbt_session_bytes_uploaded(struct mbt_session *s);
+
+struct mbt_session_stats {
+	int torrents;
+	int dht_nodes;            /* -1 when DHT is off */
+	uint64_t lsd_announces;   /* LSD packets from other clients */
+	uint64_t lsd_peers;       /* peers in them for our torrents */
+	uint64_t bytes_downloaded;
+	uint64_t bytes_uploaded;
+};
+MBT_API void mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out);
 /* Fill out[MBT_SOURCE_COUNT], indexed by enum mbt_peer_source. */
 MBT_API void mbt_session_bytes_by_source(struct mbt_session *s, struct mbt_source_bytes *out);
 MBT_API int mbt_session_dht_bootstrap(struct mbt_session *s, const char *addr, uint16_t port);
 MBT_API void mbt_session_dht_get_peers(struct mbt_session *s, struct mbt_infohash *ih);
 MBT_API uint16_t mbt_session_dht_port(struct mbt_session *s);
+/*
+ * The session's DHT node, or NULL when DHT is off. It stays valid until
+ * mbt_session_disable_dht or mbt_session_free. Do not free it. Its pending
+ * searches and publishes then end with -ECANCELED.
+ */
+MBT_API struct mbt_dht *mbt_session_dht(struct mbt_session *s);
 MBT_API uint16_t mbt_session_listen_port(struct mbt_session *s);
 /* flags: bit 0x04 = peer supports uTP (from PEX added.f) */
 MBT_API int mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,

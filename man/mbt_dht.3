@@ -19,7 +19,11 @@
 .Nm mbt_dht_get_immutable ,
 .Nm mbt_dht_put_immutable ,
 .Nm mbt_dht_get_mutable ,
-.Nm mbt_dht_put_mutable
+.Nm mbt_dht_put_mutable ,
+.Nm mbt_dht_search_immutable ,
+.Nm mbt_dht_search_mutable ,
+.Nm mbt_dht_publish_immutable ,
+.Nm mbt_dht_publish_mutable
 .Nd Distributed Hash Table (DHT) implementation for BitTorrent.
 .Sh SYNOPSIS
 .In mbt/dht.h
@@ -51,6 +55,14 @@
 .Fn mbt_dht_get_mutable "struct mbt_dht *d" "const uint8_t k[32]" "const char *salt" "size_t salt_len"
 .Ft int
 .Fn mbt_dht_put_mutable "struct mbt_dht *d" "const uint8_t k[32]" "const uint8_t sig[64]" "int64_t seq" "const char *salt" "size_t salt_len" "const void *v" "size_t vlen" "mbt_dht_done_cb done_cb" "void *arg"
+.Ft int
+.Fn mbt_dht_search_immutable "struct mbt_dht *d" "const uint8_t target[20]" "mbt_dht_found_cb found_cb" "mbt_dht_result_cb done_cb" "void *arg"
+.Ft int
+.Fn mbt_dht_search_mutable "struct mbt_dht *d" "const uint8_t k[32]" "const char *salt" "size_t salt_len" "mbt_dht_found_cb found_cb" "mbt_dht_result_cb done_cb" "void *arg"
+.Ft int
+.Fn mbt_dht_publish_immutable "struct mbt_dht *d" "const void *v" "size_t vlen" "mbt_dht_result_cb done_cb" "void *arg"
+.Ft int
+.Fn mbt_dht_publish_mutable "struct mbt_dht *d" "const uint8_t k[32]" "const uint8_t sig[64]" "int64_t seq" "const char *salt" "size_t salt_len" "const void *v" "size_t vlen" "mbt_dht_result_cb done_cb" "void *arg"
 .Sh DESCRIPTION
 .Fn mbt_dht_new
 takes a
@@ -110,10 +122,16 @@ must not call into the DHT.
 .Pp
 The
 .Nm mbt_dht
-module provides a BitTorrent DHT implementation, supporting standard node operations and the server side of BEP 44
-(arbitrary data storage).
+module provides a BitTorrent DHT implementation, with BEP 44
+(arbitrary data storage) on both sides.
 The node stores items and answers get and put from other nodes.
-It has no client that sends get or put over the network.
+It also searches for items and publishes them over the network.
+.Pp
+A node checks the ed25519 signature of each mutable item before it stores
+or reports it.
+The
+.Fa verify
+field of the configuration replaces the built-in check.
 .Sh PEER DISCOVERY AND ANNOUNCEMENT
 .Bl -tag -width 12
 .It Fn mbt_dht_bootstrap
@@ -146,7 +164,62 @@ A lower sequence number fails with
 So does an equal sequence number with a different value.
 An equal sequence number with the same value renews the item.
 .El
+.Sh NETWORK ITEMS (BEP 44 AND BEP 46)
+These calls send get and put to the nodes closest to the target.
+Each takes a lookup slot, and returns
+.Er EBUSY
+when all slots are in use.
+The callbacks must not free the node.
+.Bl -tag -width 12
+.It Fn mbt_dht_search_immutable
+Asks for the value whose bencoded form hashes to
+.Fa target .
+.Fa found_cb
+gets it once.
+.It Fn mbt_dht_search_mutable
+Asks for the item of
+.Fa k
+and
+.Fa salt .
+.Fa found_cb
+gets each item with a good signature and a higher sequence number than
+the one before, so the last one is the newest.
+.It Fn mbt_dht_publish_immutable
+Stores the bencoded value here, then puts it on the closest nodes that gave
+a token.
+.It Fn mbt_dht_publish_mutable
+Does the same for an item that is signed already.
+A node with no private key can publish the item again, for example each hour
+for a BEP 46 feed.
+A bad signature fails with
+.Er EACCES ,
+and nothing is sent.
+.El
+.Pp
+.Fa done_cb
+runs once, with
+.Fa err
+0 and
+.Fa n
+the number of items found or of nodes that took the put.
+When the node is freed first,
+.Fa err
+is
+.Er ECANCELED .
+A
+.Vt struct mbt_dht_item
+gives
+.Fa v ,
+the bencoded value, with
+.Fa k ,
+.Fa sig
+and
+.Fa seq
+for a mutable item, or NULL, NULL and \-1.
+These pointers are valid only during
+.Fa found_cb .
 .Sh SEE ALSO
-.Xr mbt 3
+.Xr mbt 3 ,
+.Xr mbt_ed25519 3
 .Sh AUTHORS
 .An Nick Owens Aq Mt mischief@offblast.org

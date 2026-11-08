@@ -61,6 +61,7 @@ struct session_torrent {
 	struct mbt_torrent *torrent;
 	struct mbt_infohash *ih;
 	char *trackers[16];
+	struct mbt_tracker_status tracker_status[16]; /* by index in trackers */
 	int tracker_count;
 	int tracker_answers;
 	int stop_sent;       /* no more announces */
@@ -231,6 +232,9 @@ struct mbt_session {
 	struct session_torrent_list torrents;
 	TAILQ_HEAD(dht_queue_head, session_torrent) dht_queue[DHT_Q_COUNT];
 	LIST_HEAD(, dht_lookup_ctx) dht_lookups; /* in flight */
+	LIST_HEAD(, announce_ctx) announces;    /* in flight, one per tracker */
+	uint64_t lsd_announces;
+	uint64_t lsd_peers;
 	struct mbt_ev_timer *dht_pump;
 	TAILQ_HEAD(announce_queue_head, session_torrent) announce_queue[ANNOUNCE_Q_COUNT];
 	struct mbt_ev_timer *announce_pump;
@@ -252,6 +256,7 @@ struct mbt_session {
 /* --- Forward declarations --- */
 
 static void session_pcp_start(struct mbt_session *s);
+static void session_announces_free(struct mbt_session *s);
 static void
 session_pcp_retry_cb(struct mbt_ev_timer *timer, void *v)
 {
@@ -1280,6 +1285,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	STAILQ_INIT(&s->torrents);
 	s->lsd_cursor = -1;
 	LIST_INIT(&s->dht_lookups);
+	LIST_INIT(&s->announces);
 	for (int i = 0; i < DHT_Q_COUNT; i++)
 		TAILQ_INIT(&s->dht_queue[i]);
 	for (int i = 0; i < ANNOUNCE_Q_COUNT; i++)
@@ -1345,6 +1351,7 @@ mbt_session_free(struct mbt_session *s)
 		s->http_range = NULL;
 	}
 	mbt_tracker_group_free(s->tracker_group);
+	session_announces_free(s);
 
 	mbt_listener_close(&s->listener);
 	if (s->lsd_announce_timer)
@@ -1511,8 +1518,12 @@ session_lsd_io_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	              s->lsd ? s->lsd->cookie : "(null)",
 	              info->cookie ? info->cookie : "(null)");
 
+	s->lsd_announces++;
 	STAILQ_FOREACH(ih, &info->infohashes, next) {
 		struct session_torrent *st = session_find(s, ih);
+
+		if (st)
+			s->lsd_peers++;
 
 		if (s->cb.on_lsd_announce) {
 			if (s->cb.on_lsd_announce(s, ih, info->remote, info->port, s->cb.arg)) {
@@ -1844,6 +1855,48 @@ mbt_session_dht_bootstrap(struct mbt_session *s, const char *addr, uint16_t port
 	return 0;
 }
 
+void
+mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out)
+{
+	struct session_torrent *st;
+
+	memset(out, 0, sizeof(*out));
+	STAILQ_FOREACH(st, &s->torrents, next)
+		out->torrents++;
+	out->dht_nodes = s->dht ? mbt_dht_node_count(s->dht) : -1;
+	out->lsd_announces = s->lsd_announces;
+	out->lsd_peers = s->lsd_peers;
+	out->bytes_downloaded = mbt_session_bytes_downloaded(s);
+	out->bytes_uploaded = mbt_session_bytes_uploaded(s);
+}
+
+int
+mbt_session_torrent_tracker_status(struct mbt_session *s, struct mbt_torrent *t, int idx,
+                                   struct mbt_tracker_status *out)
+{
+	struct session_torrent *st;
+
+	ASSERT_RETURN(s, -EINVAL);
+	ASSERT_RETURN(t, -EINVAL);
+	ASSERT_RETURN(out, -EINVAL);
+	STAILQ_FOREACH(st, &s->torrents, next) {
+		if (st->torrent != t)
+			continue;
+		if (idx < 0 || idx >= st->tracker_count)
+			return -ENOENT;
+		*out = st->tracker_status[idx];
+		out->url = st->trackers[idx];
+		return 0;
+	}
+	return -ENOENT;
+}
+
+struct mbt_dht *
+mbt_session_dht(struct mbt_session *s)
+{
+	return s ? s->dht : NULL;
+}
+
 uint16_t
 mbt_session_dht_port(struct mbt_session *s)
 {
@@ -1869,11 +1922,46 @@ mbt_session_dht_get_peers(struct mbt_session *s, struct mbt_infohash *ih)
 
 /* --- Tracker callbacks --- */
 
+/* One announce to one tracker. The session frees what the trackers drop. */
+struct announce_ctx {
+	LIST_ENTRY(announce_ctx) entry;
+	struct mbt_session *s;
+	char *url;
+	int peers;
+	int in_call;             /* inside mbt_tracker_announce */
+	int done;
+};
+
+static void
+session_announces_free(struct mbt_session *s)
+{
+	struct announce_ctx *ctx;
+
+	while ((ctx = LIST_FIRST(&s->announces)) != NULL) {
+		LIST_REMOVE(ctx, entry);
+		free(ctx->url);
+		free(ctx);
+	}
+}
+
+/* The status entry of url, if the torrent still has that tracker. */
+static struct mbt_tracker_status *
+session_tracker_status(struct session_torrent *st, const char *url)
+{
+	for (int i = 0; st && i < st->tracker_count; i++)
+		if (strcmp(st->trackers[i], url) == 0)
+			return &st->tracker_status[i];
+	return NULL;
+}
+
 static void
 session_tracker_peer_cb(struct mbt_infohash *ih, const char *addr, uint16_t port, void *arg)
 {
-	struct mbt_session *s = arg;
+	struct announce_ctx *ctx = arg;
+	struct mbt_session *s = ctx->s;
 	struct session_torrent *st = session_find(s, ih);
+
+	ctx->peers++;
 	if (!st) return;
 
 	/* Insert into peerdb (deduplicates automatically) */
@@ -1962,8 +2050,29 @@ session_announce_retry(struct mbt_session *s, struct session_torrent *st)
 static void
 session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *arg)
 {
-	struct mbt_session *s = arg;
+	struct announce_ctx *ctx = arg;
+	struct mbt_session *s = ctx->s;
 	struct session_torrent *st = session_find(s, ih);
+	struct mbt_tracker_status *ts = session_tracker_status(st, ctx->url);
+
+	if (ts) {
+		ts->pending = 0;
+		ts->last_reply = time(NULL);
+		ts->error = err < 0 ? err : 0;
+		if (err < 0) {
+			ts->failures++;
+		} else {
+			ts->failures = 0;
+			ts->interval = interval;
+			ts->peers = ctx->peers;
+		}
+	}
+	ctx->done = 1;
+	if (!ctx->in_call) {
+		LIST_REMOVE(ctx, entry);
+		free(ctx->url);
+		free(ctx);
+	}
 
 	if (st && ++st->tracker_answers >= st->tracker_count && !s->dht &&
 	    session_peers_absent(st->torrent))
@@ -2161,13 +2270,39 @@ session_announce_now(struct mbt_session *s, struct session_torrent *st)
 		.event = event,
 		.peer_cb = session_tracker_peer_cb,
 		.done_cb = session_tracker_done_cb,
-		.arg = s,
 		.group = s->tracker_group,
 	};
 
 	for (int i = 0; i < st->tracker_count; i++) {
+		struct mbt_tracker_status *ts = &st->tracker_status[i];
+		struct announce_ctx *ctx = calloc(1, sizeof(*ctx));
+		int rv;
+
 		mbt_log_debug(MBT_LOG_SESSION, "announcing to tracker[%d]: %s", i, st->trackers[i]);
-		mbt_tracker_announce(st->trackers[i], &treq, s->http, s->http_arg);
+		if (!ctx || (ctx->url = strdup(st->trackers[i])) == NULL) {
+			free(ctx);
+			continue;
+		}
+		ctx->s = s;
+		LIST_INSERT_HEAD(&s->announces, ctx, entry);
+		ts->last_announce = time(NULL);
+		ts->pending = 1;
+		treq.arg = ctx;
+		/* A tracker can answer inside the call. The ctx is then freed here. */
+		ctx->in_call = 1;
+		rv = mbt_tracker_announce(st->trackers[i], &treq, s->http, s->http_arg);
+		ctx->in_call = 0;
+		if (rv < 0 && !ctx->done) {
+			ts->pending = 0;
+			ts->last_reply = ts->last_announce;
+			ts->error = rv;
+			ts->failures++;
+		}
+		if (rv < 0 || ctx->done) {
+			LIST_REMOVE(ctx, entry);
+			free(ctx->url);
+			free(ctx);
+		}
 	}
 }
 

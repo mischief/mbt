@@ -2,6 +2,7 @@
 /* The curl client: replies, failures, loop progress, teardown and a real tracker. */
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -203,6 +204,66 @@ test_loop_runs_and_free_cancels(void)
 	server_stop(&sv);
 }
 
+struct silent {
+	int lfd, fds[4], count;
+	struct mbt_ev_io *lio;
+};
+
+static void
+silent_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *arg)
+{
+	struct silent *sv = arg;
+	int cfd = accept(fd, NULL, NULL);
+
+	(void)io; (void)events;
+	assert(cfd >= 0 && sv->count < 4);
+	sv->fds[sv->count++] = cfd;
+}
+
+/* Accepted connections to a server that never answers, for three requests. */
+static int
+host_conns(long cap)
+{
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	socklen_t len = sizeof(sin);
+	struct mbt_http_curl *h;
+	struct result r[3];
+	struct silent sv = {0};
+	int ticks = 0;
+	struct mbt_ev_timer *timer;
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert((sv.lfd = socket(AF_INET, SOCK_STREAM, 0)) >= 0);
+	assert(bind(sv.lfd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(listen(sv.lfd, 8) == 0);
+	assert(getsockname(sv.lfd, (struct sockaddr *)&sin, &len) == 0);
+	assert(mbt_ev_io_new(ev, &sv.lio, sv.lfd, MBT_EV_READ, silent_accept_cb, &sv) == 0);
+	assert(mbt_http_curl_new(&h, ev) == 0);
+	if (cap >= 0)
+		assert(mbt_http_curl_set_max_host_conns(h, cap) == 0);
+	for (int i = 0; i < 3; i++)
+		get(h, ntohs(sin.sin_port), &r[i]);
+	assert(mbt_ev_timer_new(ev, &timer, TICK_USEC, tick_cb, &ticks) == 0);
+	while (ticks < 60)
+		test_ev_step(ev, 10);
+	mbt_ev_timer_free(timer);
+	mbt_http_curl_free(h);
+	for (int i = 0; i < sv.count; i++)
+		close(sv.fds[i]);
+	mbt_ev_io_free(sv.lio);
+	close(sv.lfd);
+	return sv.count;
+}
+
+/* The per-host cap holds the other requests back. */
+static void
+test_max_host_conns(void)
+{
+	assert(host_conns(-1) == 3);
+	assert(host_conns(1) == 1);
+	assert(mbt_http_curl_set_max_host_conns(NULL, 1) == -EINVAL);
+}
+
 static void *
 make_torrent(const char *dir, const char *announce, size_t *lenp)
 {
@@ -339,6 +400,7 @@ main(void)
 	test_refused(h);
 	mbt_http_curl_free(h);
 	test_loop_runs_and_free_cancels();
+	test_max_host_conns();
 	test_tracker_transfer();
 	test_session_free_pending();
 	mbt_ev_destroy(ev);

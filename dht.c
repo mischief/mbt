@@ -24,6 +24,7 @@
 #define DHT_PEER_ID_STRLEN (DHT_PEER_ID_LEN * 2)
 
 #include "mbt/dht.h"
+#include "mbt/ed25519.h"
 #include "mbt/event.h"
 #include "mbt/infohash.h"
 #include "mbt/be.h"
@@ -134,8 +135,27 @@ struct lookup_node {
 	int responded;     /* also set for a node that stayed silent */
 	int silent;
 	int slow;          /* still may answer, but no longer in lk->pending */
+	int put;           /* a put went to this node */
 	uint64_t sent_ms;
 	uint8_t txn[TXN_LEN];
+};
+
+enum lookup_kind {
+	LOOKUP_PEERS,        /* get_peers */
+	LOOKUP_GET,          /* BEP 44 get, to find an item */
+	LOOKUP_PUT,          /* BEP 44 get for tokens, then put */
+};
+
+/* The item of a LOOKUP_PUT, or the key of a mutable LOOKUP_GET. */
+struct dht_put {
+	int mutable;
+	uint8_t k[MBT_DHT_PUBKEY_LEN];
+	uint8_t sig[MBT_DHT_SIG_LEN];
+	int64_t seq;
+	char salt[64];
+	size_t salt_len;
+	uint8_t v[MBT_DHT_MAX_VALUE];
+	size_t vlen;
 };
 
 struct dht_lookup {
@@ -144,8 +164,14 @@ struct dht_lookup {
 	struct lookup_node nodes[MAX_LOOKUP_NODES];
 	int node_count;
 	int pending;  /* outstanding RPCs */
+	enum lookup_kind kind;
+	int putting;         /* LOOKUP_PUT: puts are sent, wait for replies */
+	int found;           /* items found, or nodes that took the put */
+	struct dht_put *item;
 	mbt_dht_peers_cb peers_cb;
 	mbt_dht_done_cb done_cb;
+	mbt_dht_found_cb found_cb;
+	mbt_dht_result_cb result_cb;
 	void *arg;
 	struct mbt_ev_timer *timer;
 	struct mbt_ev_timer *tick;
@@ -251,6 +277,9 @@ struct mbt_dht {
 	void *verify_arg;
 };
 
+static int dht_check_sig(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                         const uint8_t sig[MBT_DHT_SIG_LEN], int64_t seq,
+                         const char *salt, size_t salt_len, const void *v, size_t vlen);
 static int dht_store_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
                              const uint8_t sig[MBT_DHT_SIG_LEN], int64_t seq,
                              const char *salt, size_t salt_len,
@@ -739,6 +768,49 @@ dht_send_get_peers(struct mbt_dht *d, const struct sockaddr_storage *addr, const
 }
 
 static int
+dht_send_get(struct mbt_dht *d, const struct sockaddr_storage *addr, const uint8_t *target,
+             uint8_t txn[TXN_LEN])
+{
+	uint8_t buf[DHT_MSG_MAX];
+	struct mbt_bew w;
+
+	make_txn(d, txn);
+	query_begin(&w, buf, sizeof(buf), d);
+	mbt_bew_key(&w, "target");
+	mbt_bew_str(&w, target, 20);
+	return query_send(d, &w, addr, "get", txn);
+}
+
+/* BEP 44 put. The keys of "a" are in sorted order. */
+static int
+dht_send_put(struct mbt_dht *d, const struct sockaddr_storage *addr, const struct dht_put *it,
+             const uint8_t *token, int token_len, uint8_t txn[TXN_LEN])
+{
+	uint8_t buf[DHT_MSG_MAX];
+	struct mbt_bew w;
+
+	make_txn(d, txn);
+	query_begin(&w, buf, sizeof(buf), d);
+	if (it->mutable) {
+		mbt_bew_key(&w, "k");
+		mbt_bew_str(&w, it->k, MBT_DHT_PUBKEY_LEN);
+		if (it->salt_len > 0) {
+			mbt_bew_key(&w, "salt");
+			mbt_bew_str(&w, it->salt, it->salt_len);
+		}
+		mbt_bew_key(&w, "seq");
+		mbt_bew_int(&w, it->seq);
+		mbt_bew_key(&w, "sig");
+		mbt_bew_str(&w, it->sig, MBT_DHT_SIG_LEN);
+	}
+	mbt_bew_key(&w, "token");
+	mbt_bew_str(&w, token, (size_t)token_len);
+	mbt_bew_key(&w, "v");
+	mbt_bew_raw(&w, it->v, it->vlen);
+	return query_send(d, &w, addr, "put", txn);
+}
+
+static int
 dht_send_announce(struct mbt_dht *d, const struct sockaddr_storage *addr,
                   const uint8_t *infohash, uint16_t port,
                   const uint8_t *token, int token_len)
@@ -818,11 +890,18 @@ lookup_add_node(struct dht_lookup *lk, const uint8_t *id, const struct sockaddr_
 	ln->token_len = 0;
 }
 
+/* The callback runs first, so it cannot take this slot for a new lookup. */
 static void
-lookup_finish(struct dht_lookup *lk)
+lookup_finish(struct dht_lookup *lk, int err)
 {
-	if (lk->done_cb)
-		lk->done_cb(lk->arg);
+	if (lk->kind == LOOKUP_PEERS) {
+		if (lk->done_cb)
+			lk->done_cb(lk->arg);
+	} else if (lk->result_cb) {
+		lk->result_cb(err, lk->found, lk->arg);
+	}
+	free(lk->item);
+	lk->item = NULL;
 	if (lk->timer) {
 		mbt_ev_timer_free(lk->timer);
 		lk->timer = NULL;
@@ -857,13 +936,57 @@ lookup_rank(struct dht_lookup *lk, int *order)
 	return n;
 }
 
+/* Put to the K closest nodes that gave a token. Returns the number sent. */
+static int
+lookup_put_begin(struct mbt_dht *d, struct dht_lookup *lk)
+{
+	int order[MAX_LOOKUP_NODES];
+	int n = lookup_rank(lk, order);
+	int sent = 0;
+
+	lk->putting = 1;
+	for (int i = 0; i < n && sent < K; i++) {
+		struct lookup_node *ln = &lk->nodes[order[i]];
+
+		if (ln->token_len == 0)
+			continue;
+		if (dht_send_put(d, &ln->addr, lk->item, ln->token, ln->token_len, ln->txn) < 0)
+			continue;
+		/* The tick marks a silent node as it does in the search. */
+		ln->put = 1;
+		ln->queried = 1;
+		ln->responded = 0;
+		ln->silent = 0;
+		ln->slow = 1;
+		ln->sent_ms = mono_ms();
+		sent++;
+	}
+	mbt_log_debug(MBT_LOG_DHT, "put sent to %d nodes", sent);
+	return sent;
+}
+
+static void
+lookup_put_check(struct dht_lookup *lk)
+{
+	for (int i = 0; i < lk->node_count; i++)
+		if (lk->nodes[i].put && !lk->nodes[i].responded)
+			return;
+	lookup_finish(lk, 0);
+}
+
 /* A lookup ends when the K closest live nodes have all answered. */
 static void
 lookup_advance(struct mbt_dht *d, struct dht_lookup *lk)
 {
 	int order[MAX_LOOKUP_NODES];
-	int n = lookup_rank(lk, order);
+	int n;
 	int answered = 0, waiting = 0;
+
+	if (lk->putting) {
+		lookup_put_check(lk);
+		return;
+	}
+	n = lookup_rank(lk, order);
 
 	for (int i = 0; i < n && answered < K; i++) {
 		struct lookup_node *ln = &lk->nodes[order[i]];
@@ -880,23 +1003,35 @@ lookup_advance(struct mbt_dht *d, struct dht_lookup *lk)
 		ln->queried = 1;
 		lk->pending++;
 		ln->sent_ms = mono_ms();
-		dht_send_get_peers(d, &ln->addr, lk->target, ln->txn);
-		{ char _b[64]; mbt_log_debug(MBT_LOG_DHT, "get_peers sent to %s",
+		if (lk->kind == LOOKUP_PEERS)
+			dht_send_get_peers(d, &ln->addr, lk->target, ln->txn);
+		else
+			dht_send_get(d, &ln->addr, lk->target, ln->txn);
+		{ char _b[64]; mbt_log_debug(MBT_LOG_DHT, "%s sent to %s",
+		              lk->kind == LOOKUP_PEERS ? "get_peers" : "get",
 		              sa_str(&ln->addr, _b, sizeof(_b))); }
 	}
 
-	if (!waiting) {
-		mbt_log_debug(MBT_LOG_DHT, "lookup complete, %d nodes known", lk->node_count);
-		lookup_finish(lk);
-	}
+	if (waiting)
+		return;
+	mbt_log_debug(MBT_LOG_DHT, "lookup complete, %d nodes known", lk->node_count);
+	if (lk->kind == LOOKUP_PUT && lookup_put_begin(d, lk) > 0)
+		return;
+	lookup_finish(lk, 0);
 }
 
 static void
 lookup_timeout_cb(struct mbt_ev_timer *timer, void *v)
 {
-	(void)timer;
+	struct dht_lookup *lk = v;
+
 	mbt_log_debug(MBT_LOG_DHT, "lookup timed out");
-	lookup_finish(v);
+	/* A slow search still puts to the nodes it knows, with time for replies. */
+	if (lk->kind == LOOKUP_PUT && !lk->putting && lookup_put_begin(lk->d, lk) > 0) {
+		mbt_ev_timer_mod(timer, QUERY_TIMEOUT_US);
+		return;
+	}
+	lookup_finish(lk, 0);
 }
 
 /* A silent node must not hold the lookup until its overall timeout. */
@@ -1000,6 +1135,49 @@ parse_compact_peers(const uint8_t *data, size_t len,
 		if (port < 1024) continue;
 		cb(addr, port, arg);
 	}
+}
+
+/* A get reply with "v": report it if it is good and newer. */
+static void
+lookup_item_reply(struct mbt_dht *d, struct dht_lookup *lk, const uint8_t *buf,
+                  struct mbt_be_value *r)
+{
+	struct mbt_be_value *v = mbt_be_find(r, "v");
+	struct mbt_dht_item it = {.seq = -1};
+	uint8_t target[20];
+
+	if (!v || v->src_len > MBT_DHT_MAX_VALUE)
+		return;
+	it.v = buf + r->src_off + v->src_off;
+	it.vlen = v->src_len;
+	if (!lk->item) {
+		mbt_dht_immutable_target(it.v, it.vlen, target);
+		if (lk->found > 0 || memcmp(target, lk->target, 20) != 0)
+			return;
+	} else {
+		struct mbt_be_value *k = mbt_be_find(r, "k");
+		struct mbt_be_value *sig = mbt_be_find(r, "sig");
+		struct mbt_be_value *seq = mbt_be_find(r, "seq");
+		struct dht_put *want = lk->item;
+
+		if (!k || k->type != BE_STRING || k->string.len != MBT_DHT_PUBKEY_LEN ||
+		    memcmp(k->string.buf, want->k, MBT_DHT_PUBKEY_LEN) != 0 ||
+		    !sig || sig->type != BE_STRING || sig->string.len != MBT_DHT_SIG_LEN ||
+		    !seq || seq->type != BE_INTEGER)
+			return;
+		if (lk->found > 0 && seq->integer <= want->seq)
+			return;
+		if (dht_check_sig(d, want->k, sig->string.buf, seq->integer, want->salt,
+		    want->salt_len, it.v, it.vlen) < 0)
+			return;
+		want->seq = seq->integer;
+		it.k = want->k;
+		it.sig = sig->string.buf;
+		it.seq = seq->integer;
+	}
+	lk->found++;
+	if (lk->found_cb)
+		lk->found_cb(&it, lk->arg);
 }
 
 static void
@@ -1270,9 +1448,17 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 		if (!rt || rt->type != BE_STRING || rt->string.len != TXN_LEN)
 			goto out;
 		asked = query_reply(d, msg, &from);
-		if (type == 'e')
-			goto out;
 		ln = lookup_match(d, rt->string.buf, &from, &lk);
+		if (type == 'e') {
+			/* An error answers the query, as for a node with no BEP 44. */
+			if (ln) {
+				ln->responded = 1;
+				if (!ln->slow)
+					lk->pending--;
+				lookup_advance(d, lk);
+			}
+			goto out;
+		}
 		asked |= ln != NULL;
 		asked |= rpc_take(d, rt->string.buf, &from);
 		if (!asked)
@@ -1308,6 +1494,15 @@ dht_handle(struct mbt_dht *d, const uint8_t *buf, ssize_t n,
 				memcpy(ln->token, token->string.buf, token->string.len);
 				ln->token_len = token->string.len;
 			}
+			/* A late answer to a get is not a put. */
+			if (lk->putting) {
+				if (ln->put)
+					lk->found++;
+				lookup_advance(d, lk);
+				goto out;
+			}
+			if (lk->kind == LOOKUP_GET)
+				lookup_item_reply(d, lk, buf, r);
 		}
 
 		/* Parse nodes */
@@ -1652,6 +1847,14 @@ dht_refresh_cb(struct mbt_ev_timer *timer, void *v)
 
 /* --- Public API --- */
 
+static int
+dht_ed25519_verify(const uint8_t k[MBT_DHT_PUBKEY_LEN], const uint8_t sig[MBT_DHT_SIG_LEN],
+                   const void *buf, size_t buflen, void *arg)
+{
+	(void)arg;
+	return mbt_ed25519_verify(k, sig, buf, buflen);
+}
+
 int
 mbt_dht_new(struct mbt_dht **out, const struct mbt_dht_config *cfg)
 {
@@ -1685,8 +1888,8 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 
 	d->ev = ev;
 	d->port = cfg->port;
-	d->verify_cb = cfg->verify;
-	d->verify_arg = cfg->verify_arg;
+	d->verify_cb = cfg->verify ? cfg->verify : dht_ed25519_verify;
+	d->verify_arg = cfg->verify ? cfg->verify_arg : NULL;
 
 	/* Initialize routing table with one bucket covering all IDs */
 	d->buckets = calloc(1, sizeof(struct dht_bucket));
@@ -1743,11 +1946,17 @@ mbt_dht_free(struct mbt_dht *d)
 	if (!d) return;
 	while (!SLIST_EMPTY(&d->queries))
 		query_finish(SLIST_FIRST(&d->queries), NULL, -ECANCELED);
+	/* A search or publish learns of the end. A get_peers does not. */
 	for (int i = 0; i < MAX_LOOKUPS; i++) {
-		if (d->lookups[i].timer)
-			mbt_ev_timer_free(d->lookups[i].timer);
-		if (d->lookups[i].tick)
-			mbt_ev_timer_free(d->lookups[i].tick);
+		struct dht_lookup *lk = &d->lookups[i];
+
+		if (lk->active && lk->kind != LOOKUP_PEERS)
+			lookup_finish(lk, -ECANCELED);
+		if (lk->timer)
+			mbt_ev_timer_free(lk->timer);
+		if (lk->tick)
+			mbt_ev_timer_free(lk->tick);
+		free(lk->item);
 	}
 	if (d->refresh_timer) mbt_ev_timer_free(d->refresh_timer);
 	if (d->token_timer) mbt_ev_timer_free(d->token_timer);
@@ -1837,44 +2046,165 @@ mbt_dht_bootstrap(struct mbt_dht *d, const char *addr, uint16_t port)
 	return dht_send_find_node(d, &sa, d->id);
 }
 
+/* A free slot, cleared, for a lookup of target. NULL if all are in use. */
+static struct dht_lookup *
+lookup_alloc(struct mbt_dht *d, const uint8_t *target, enum lookup_kind kind)
+{
+	for (int i = 0; i < MAX_LOOKUPS; i++) {
+		struct dht_lookup *lk = &d->lookups[i];
+
+		if (lk->active)
+			continue;
+		memset(lk, 0, sizeof(*lk));
+		memcpy(lk->target, target, 20);
+		lk->kind = kind;
+		lk->d = d;
+		return lk;
+	}
+	return NULL;
+}
+
+static int
+lookup_start(struct mbt_dht *d, struct dht_lookup *lk)
+{
+	struct dht_node closest[K];
+	int n = routing_closest(d, lk->target, closest, K, 0);
+	char hex[41];
+
+	for (int i = 0; i < n; i++)
+		lookup_add_node(lk, closest[i].id, &closest[i].addr);
+	mbt_hex_encode(lk->target, 20, hex, sizeof(hex));
+	mbt_log_debug(MBT_LOG_DHT, "lookup for %s (%d seed nodes)", hex, n);
+	if (mbt_ev_timer_new(d->ev, &lk->timer, LOOKUP_TIMEOUT_US, lookup_timeout_cb, lk) < 0 ||
+	    mbt_ev_timer_new(d->ev, &lk->tick, LOOKUP_TICK_US, lookup_tick_cb, lk) < 0) {
+		if (lk->timer)
+			mbt_ev_timer_free(lk->timer);
+		lk->timer = NULL;
+		free(lk->item);
+		lk->item = NULL;
+		return -ENOMEM;
+	}
+	lk->active = 1;
+	lookup_advance(d, lk);
+	return 0;
+}
+
+static int
+item_lookup(struct mbt_dht *d, const uint8_t *target, enum lookup_kind kind,
+            struct dht_put *item, mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,
+            void *arg)
+{
+	struct dht_lookup *lk = lookup_alloc(d, target, kind);
+
+	if (!lk) {
+		free(item);
+		return -EBUSY;
+	}
+	lk->item = item;
+	lk->found_cb = found_cb;
+	lk->result_cb = done_cb;
+	lk->arg = arg;
+	return lookup_start(d, lk);
+}
+
+int
+mbt_dht_search_immutable(struct mbt_dht *d, const uint8_t target[20],
+                         mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb, void *arg)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(target, -EINVAL);
+	return item_lookup(d, target, LOOKUP_GET, NULL, found_cb, done_cb, arg);
+}
+
+int
+mbt_dht_search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                       const char *salt, size_t salt_len,
+                       mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb, void *arg)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(k, -EINVAL);
+	struct dht_put *want;
+	uint8_t target[20];
+
+	if (salt_len > sizeof(want->salt))
+		return -EMSGSIZE;
+	if ((want = calloc(1, sizeof(*want))) == NULL)
+		return -ENOMEM;
+	want->mutable = 1;
+	memcpy(want->k, k, MBT_DHT_PUBKEY_LEN);
+	if (salt_len > 0)
+		memcpy(want->salt, salt, salt_len);
+	want->salt_len = salt_len;
+	mbt_dht_mutable_target(k, salt, salt_len, target);
+	return item_lookup(d, target, LOOKUP_GET, want, found_cb, done_cb, arg);
+}
+
+int
+mbt_dht_publish_immutable(struct mbt_dht *d, const void *v, size_t vlen,
+                          mbt_dht_result_cb done_cb, void *arg)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(v, -EINVAL);
+	struct dht_put *it;
+	uint8_t target[20];
+	int rv;
+
+	if ((rv = mbt_dht_put_immutable(d, v, vlen, NULL, NULL)) < 0)
+		return rv;
+	if ((it = calloc(1, sizeof(*it))) == NULL)
+		return -ENOMEM;
+	memcpy(it->v, v, vlen);
+	it->vlen = vlen;
+	mbt_dht_immutable_target(v, vlen, target);
+	return item_lookup(d, target, LOOKUP_PUT, it, NULL, done_cb, arg);
+}
+
+int
+mbt_dht_publish_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                        const uint8_t sig[MBT_DHT_SIG_LEN], int64_t seq,
+                        const char *salt, size_t salt_len, const void *v, size_t vlen,
+                        mbt_dht_result_cb done_cb, void *arg)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(k, -EINVAL);
+	ASSERT_RETURN(sig, -EINVAL);
+	ASSERT_RETURN(v, -EINVAL);
+	struct dht_put *it;
+	uint8_t target[20];
+	int rv;
+
+	/* A newer item here is no reason to stop: other nodes may not have it. */
+	rv = dht_store_mutable(d, k, sig, seq, salt, salt_len, v, vlen, NULL);
+	if (rv < 0 && rv != -EEXIST)
+		return rv;
+	if ((it = calloc(1, sizeof(*it))) == NULL)
+		return -ENOMEM;
+	it->mutable = 1;
+	memcpy(it->k, k, MBT_DHT_PUBKEY_LEN);
+	memcpy(it->sig, sig, MBT_DHT_SIG_LEN);
+	it->seq = seq;
+	if (salt_len > 0)
+		memcpy(it->salt, salt, salt_len);
+	it->salt_len = salt_len;
+	memcpy(it->v, v, vlen);
+	it->vlen = vlen;
+	mbt_dht_mutable_target(k, salt, salt_len, target);
+	return item_lookup(d, target, LOOKUP_PUT, it, NULL, done_cb, arg);
+}
+
 int
 mbt_dht_get_peers(struct mbt_dht *d, struct mbt_infohash *ih,
                   mbt_dht_peers_cb peers_cb, mbt_dht_done_cb done_cb, void *arg)
 {
 	ASSERT_RETURN(d, -EINVAL);
 	ASSERT_RETURN(ih, -EINVAL);
-	/* Find a free lookup slot */
-	struct dht_lookup *lk = NULL;
-	for (int i = 0; i < MAX_LOOKUPS; i++) {
-		if (!d->lookups[i].active) { lk = &d->lookups[i]; break; }
-	}
-	if (!lk) return -EBUSY;
+	struct dht_lookup *lk = lookup_alloc(d, ih->hash_sha1, LOOKUP_PEERS);
 
-	memset(lk, 0, sizeof(*lk));
-	lk->active = 1;
-	memcpy(lk->target, ih->hash_sha1, 20);
+	if (!lk) return -EBUSY;
 	lk->peers_cb = peers_cb;
 	lk->done_cb = done_cb;
 	lk->arg = arg;
-	lk->d = d;
-
-	/* Seed lookup with closest nodes from routing table */
-	struct dht_node closest[K];
-	int n = routing_closest(d, lk->target, closest, K, 0);
-	for (int i = 0; i < n; i++)
-		lookup_add_node(lk, closest[i].id, &closest[i].addr);
-
-	char hex[41];
-	mbt_hex_encode(lk->target, 20, hex, sizeof(hex));
-	mbt_log_debug(MBT_LOG_DHT, "get_peers lookup for %s (%d seed nodes)", hex, n);
-
-	/* Set timeout */
-	mbt_ev_timer_new(d->ev, &lk->timer, LOOKUP_TIMEOUT_US, lookup_timeout_cb, lk);
-	mbt_ev_timer_new(d->ev, &lk->tick, LOOKUP_TICK_US, lookup_tick_cb, lk);
-
-	/* Start querying */
-	lookup_advance(d, lk);
-	return 0;
+	return lookup_start(d, lk);
 }
 
 int
@@ -2160,6 +2490,30 @@ mbt_dht_get_immutable(struct mbt_dht *d, const uint8_t target[20],
 	return -ENOENT;
 }
 
+/* BEP 44 signs the bencoded salt, seq and v, with no outer dict. */
+static int
+dht_check_sig(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+              const uint8_t sig[MBT_DHT_SIG_LEN], int64_t seq,
+              const char *salt, size_t salt_len, const void *v, size_t vlen)
+{
+	uint8_t buf[1200];
+	int off = 0;
+
+	if (vlen > MBT_DHT_MAX_VALUE || salt_len > 64)
+		return -EINVAL;
+	if (salt && salt_len > 0) {
+		off += snprintf((char *)buf + off, sizeof(buf) - off, "4:salt%zu:", salt_len);
+		memcpy(buf + off, salt, salt_len);
+		off += salt_len;
+	}
+	off += snprintf((char *)buf + off, sizeof(buf) - off, "3:seqi%llde1:v", (long long)seq);
+	if ((size_t)off + vlen > sizeof(buf))
+		return -EINVAL;
+	memcpy(buf + off, v, vlen);
+	off += vlen;
+	return d->verify_cb(k, sig, buf, off, d->verify_arg) ? 0 : -EACCES;
+}
+
 /*
  * cas, if set, must match the stored seq. With no stored item it has no effect.
  * Returns -ESTALE on a cas mismatch and -EEXIST on an old seq. The same seq
@@ -2177,28 +2531,11 @@ dht_store_mutable(struct mbt_dht *d,
 	if (salt_len > 64) return -EMSGSIZE;
 
 	uint8_t target[20];
+	int rv;
 
 	mbt_dht_mutable_target(k, salt, salt_len, target);
-
-	if (d->verify_cb) {
-		uint8_t buf[1200];
-		int off = 0;
-		if (salt && salt_len > 0) {
-			off += snprintf((char *)buf + off, sizeof(buf) - off,
-			                "4:salt%zu:", salt_len);
-			memcpy(buf + off, salt, salt_len);
-			off += salt_len;
-		}
-		off += snprintf((char *)buf + off, sizeof(buf) - off, "3:seqi%llde1:v",
-		                (long long)seq);
-		if ((size_t)off + vlen > sizeof(buf)) return -EINVAL;
-		memcpy(buf + off, v, vlen);
-		off += vlen;
-		if (!d->verify_cb(k, sig, buf, off, d->verify_arg))
-			return -EACCES;
-	} else {
-		return -ENOSYS;
-	}
+	if ((rv = dht_check_sig(d, k, sig, seq, salt, salt_len, v, vlen)) < 0)
+		return rv;
 
 	struct dht_item *it = dht_item_find(d, target);
 	if (it) {

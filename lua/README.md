@@ -46,6 +46,8 @@ removed torrent.
   - `ca`: PEM data to use in place of the CA files, for HTTPS.
   - `http_low_speed`, `http_low_speed_sec`: a web seed request fails below
     this many bytes per second for this long. Default 1024 and 30.
+  - `http_max_host_conns`: HTTP connections to one host, for trackers and web
+    seeds. Default 16, and 0 is no limit.
   - `webseed_max_requests`: range requests in the session at once.
   - `port`: the listen port. 0 (the default) binds a free port; see
     `s:listen_port()`.
@@ -132,6 +134,16 @@ reference. A session that the collector frees stops its transfers.
 - `s:find(hex)` returns a torrent or nil. `s:torrents()` returns a list.
 - `s:listen_port()`, `s:dht_port()`.
 - `s:enable_dht()`, `s:disable_dht()`, `s:enable_lsd()`, `s:disable_lsd()`.
+- `s:dht()` returns a handle on the session's DHT node, with the methods of
+  `mbt.dht` below, or `nil, "dht is off"`. Each call returns the same handle.
+  The handle keeps the session alive. `s:disable_dht()` ends its pending
+  calls with `nil, "dht closed"`, and its methods raise "dht is off" until
+  `s:enable_dht()`. `s:close()` ends them too: a search or publish returns
+  `nil, "dht closed"`, and the rest `nil, "session closed"`. Then its methods
+  raise "session is closed". `d:close()` on this handle does nothing.
+- `s:stats()` returns `torrents`, `dht_nodes` (nil with DHT off),
+  `lsd_announces` (LSD packets from other clients), `lsd_peers` (peers in them
+  for our torrents), `bytes_downloaded` and `bytes_uploaded`.
 - `s:dht_bootstrap(addr, port)`, `s:reannounce()`.
 - `s:stop_announce()` sends event=stopped for all torrents, and returns the
   replies to wait for. `s:stops_pending()` counts them. Wait a short time
@@ -172,6 +184,10 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 - `t:trackers()`, `t:add_tracker(url)`, `t:reannounce()`. A tracker from
   `t:add_tracker` gets its first announce from `t:reannounce()` or the next
   periodic announce.
+- `t:tracker_status()` returns one table per tracker, in the order of
+  `t:trackers()`: `url`, `last_announce` and `last_reply` (`os.time` values, 0
+  for never), `error` (a message, or nil), `failures` (bad answers since the
+  last good one), `interval`, `peers` (in the last good answer) and `pending`.
 - `t:add_fallback_trackers()` adds public trackers and announces. It does
   nothing for a private torrent.
 - `t:piece_avail(i)` counts peers with piece `i`, from 0. `t:metadata()` returns
@@ -209,7 +225,7 @@ no session. `port` 0 binds a free port. `id` is 40 hex digits, and the default
 comes from the machine and port. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
-mutable items are refused.
+the node checks the ed25519 signature itself.
 It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 `mbt.step`.
 
@@ -236,15 +252,37 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 ### BEP 44 items
 
 The node stores items and serves `get` and `put` from other nodes. It checks
-tokens, and leaves signatures to `verify`. These calls use the local store:
+tokens and signatures. These calls use the local store:
 
 - `d:put(value)` stores an immutable item and returns its target in hex.
 - `d:put_mutable{k = ..., sig = ..., seq = ..., v = ..., salt = ...}` stores a
   mutable item through `verify`, and returns its target.
 - `d:get(target)` returns a table with `v`, and `k` and `seq` if mutable.
 
-There is no client for the network. Build one with `d:query`: send `get` to
-collect a token and `put` with it. These help:
+These calls use the network. Each waits inside a coroutine, and takes one of
+the 8 lookup slots:
+
+- `d:search(target)` returns `{v = value, raw = bytes}` for the immutable item
+  with this target in hex, or `nil, "not found"`. `raw` is the bencoded value.
+- `d:search_mutable{k = ..., salt = ...}` returns the newest item with a good
+  signature: `v`, `raw`, `k`, `seq`, `sig` and `salt`. The signature covers
+  `raw`. Check it again with `mbt.ed25519_verify` if you do not trust this
+  node.
+- `d:publish(value)` stores an immutable item, puts it on the closest nodes,
+  and returns how many took it and the target in hex.
+- `d:publish_mutable{k = ..., sig = ..., seq = ..., v = ..., salt = ...}` does
+  the same for an item that is signed already, and returns how many took it.
+  `raw` in place of `v` gives the bencoded value as signed. So a table from
+  `d:search_mutable` can go to `d:publish_mutable` as it is: a node without
+  the key can publish a BEP 46 feed again. A bad signature returns nil, a
+  message and an errno.
+
+These help:
+
+- `mbt.ed25519_public_key(seed)`, `mbt.ed25519_sign(seed, msg)` and
+  `mbt.ed25519_verify(pk, sig, msg)`. `seed` is the 32-byte private key. A
+  BEP 44 `msg` is the bencoded salt, if any, then seq and v, with no outer
+  dict: `"4:salt4:feed3:seqi1e1:v" .. raw`.
 
 - `mbt.bencode(value)` returns bytes. A table with `[1]` is a list, and other
   tables are dicts, so an empty table is an empty dict. Use `mbt.empty_list`

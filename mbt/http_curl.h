@@ -22,6 +22,9 @@ MBT_API int mbt_http_curl_set_ca(struct mbt_http_curl *c, const void *pem, size_
 /* A range transfer fails below bytes_per_sec for sec seconds. Default: 1024 for 30. */
 MBT_API void mbt_http_curl_set_low_speed(struct mbt_http_curl *c, long bytes_per_sec, long sec);
 
+/* At most n connections to one host, for all transfers. Default 16. 0 is no limit. */
+MBT_API int mbt_http_curl_set_max_host_conns(struct mbt_http_curl *c, long n);
+
 /* An mbt_http_range_fn and its cancel. arg is the struct mbt_http_curl *. */
 MBT_API int mbt_http_curl_range_fn(const struct mbt_http_range_request *req,
                                    mbt_http_data_fn data, mbt_http_range_done_fn done,

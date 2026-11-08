@@ -47,4 +47,10 @@ if lua_bin.found() and get_option('tests')
   test('lua_mse', lua_bin, depends: mbt_lua, args: files('mse_test.lua'),
     env: {'LUA_CPATH': meson.current_build_dir() / '?.so;;'},
     timeout: 60)
+  test('lua_dht_items', lua_bin, depends: mbt_lua, args: files('dht_items_test.lua'),
+    env: {'LUA_CPATH': meson.current_build_dir() / '?.so;;'},
+    timeout: 60)
+  test('lua_stats', lua_bin, depends: mbt_lua, args: files('stats_test.lua'),
+    env: {'LUA_CPATH': meson.current_build_dir() / '?.so;;'},
+    timeout: 60)
 endif
