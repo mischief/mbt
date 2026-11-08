@@ -67,6 +67,8 @@ removed torrent.
     3/4 of `dht_max_lookups`). The rest stay free for `s:dht()` calls.
   - `dht_node_timeout_ms`: how long a lookup waits for a node before it counts
     it as silent (default 2000).
+  - `dht_query_timeout_ms`: how long a `d:query` of the session's node waits
+    for a reply (default 5000).
   - `dht_wait_ms`: `wait_ms` of the `s:dht()` handle (default 0).
   - `dht_state`: a string from `d:export()`, for the session's DHT node.
   - `dht_torrents`: `false` to run no DHT lookup or announce for the
@@ -80,7 +82,8 @@ removed torrent.
     `max_pipeline`, `utp_window_pkts`: see `struct mbt_session_config`.
   - `http`: default true in builds with libcurl. false stops HTTP and HTTPS
     trackers.
-  - `timers`: a table with the fields of `struct mbt_timers`, in seconds.
+  - `timers`: a table with the fields of `struct mbt_timers`, in seconds. See
+    TIMERS in mbt_session(3).
   - `on_complete`: `function(torrent)`. It runs in its own coroutine.
   - `on_error`: `function(torrent, message, errno)`, for a storage or
     metadata failure. It runs in its own coroutine.
@@ -240,13 +243,14 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 ## DHT
 
 `mbt.dht{port = 0, id = hex, verify = fn, peer_ttl = 7200, max_stored = 64,
-max_items = 64, send_rate = 50, max_lookups = 8, node_timeout_ms = 2000, wait_ms = 0,
-state = s}` makes a DHT node on
+max_items = 64, send_rate = 50, max_lookups = 8, node_timeout_ms = 2000, query_timeout_ms = 5000,
+wait_ms = 0, state = s}` makes a DHT node on
 its own, with no session. `port` 0 binds a free port. `id` is 40 hex digits,
 and the default comes from the machine and port. `state` is a string from
 `d:export()`: the node takes its id, unless `id` is set, and its nodes. `max_lookups` is how many lookups run at
 once, up to 256: each get_peers, search and publish takes one. `node_timeout_ms` is how long a lookup waits for a node
-before it counts it as silent. `wait_ms` is how long a call waits for a free
+before it counts it as silent. `query_timeout_ms` is how long `d:query`
+waits for a reply. `wait_ms` is how long a call waits for a free
 lookup slot; see below. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
@@ -271,7 +275,8 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 - `d:query(addr, port, name[, args])` sends a raw KRPC query to an IP address,
   waits inside a coroutine, and returns the whole reply as a table: bencode
   strings stay binary, so `reply.r.id` is 20 bytes. An error reply has
-  `y == "e"`. No reply in 5 seconds returns nil, a message and an errno.
+  `y == "e"`. No reply in `query_timeout_ms` returns nil, a message and
+  ETIMEDOUT.
   `args` becomes the `a` dict, a table with `[1]` becomes a list.
   `args.id` defaults to our id, and `id = false` leaves it out.
 - `d:send_raw(addr, port, bytes)` sends bytes as they are.

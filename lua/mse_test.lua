@@ -20,9 +20,9 @@ local function transfer(seed_mode, leech_mode, wait_ms)
 	local dir = tmp .. "/" .. seed_mode .. "-" .. leech_mode
 	assert(os.execute("mkdir -p " .. dir))
 	local a = assert(mbt.session{dir = tmp .. "/seed", utp = false,
-	    encryption = seed_mode})
+	    encryption = seed_mode, timers = {maintain_interval = 1}})
 	local b = assert(mbt.session{dir = dir, utp = false,
-	    encryption = leech_mode})
+	    encryption = leech_mode, timers = {maintain_interval = 1}})
 	local ok, enc
 	mbt.run(function()
 		assert(assert(a:add_torrent_buf(torrent)):wait())

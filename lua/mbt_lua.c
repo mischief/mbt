@@ -899,6 +899,10 @@ opt_timers(lua_State *L, int idx, struct mbt_timers *t)
 		t->lsd_interval = (int)opt_int(L, o, "lsd_interval", 0);
 		t->tracker_interval = (int)opt_int(L, o, "tracker_interval", 0);
 		t->connect_timeout = (int)opt_int(L, o, "connect_timeout", 0);
+		t->accept_timeout = (int)opt_int(L, o, "accept_timeout", 0);
+		t->announce_retry = (int)opt_int(L, o, "announce_retry", 0);
+		t->dht_retry = (int)opt_int(L, o, "dht_retry", 0);
+		t->tracker_min_interval = (int)opt_int(L, o, "tracker_min_interval", 0);
 	}
 	lua_pop(L, 1);
 }
@@ -1005,6 +1009,7 @@ l_session(lua_State *L)
 	cfg.dht.send_rate = (int)opt_int(L, 1, "dht_send_rate", 0);
 	cfg.dht.max_lookups = (int)opt_int(L, 1, "dht_max_lookups", 0);
 	cfg.dht.node_timeout_ms = (int)opt_int(L, 1, "dht_node_timeout_ms", 0);
+	cfg.dht.query_timeout_ms = (int)opt_int(L, 1, "dht_query_timeout_ms", 0);
 	cfg.dht_session_lookups = (int)opt_int(L, 1, "dht_session_lookups", 0);
 	cfg.dht_no_torrents = !opt_bool(L, 1, "dht_torrents", true);
 	lua_getfield(L, 1, "dht_state");
@@ -2296,6 +2301,7 @@ l_dht(lua_State *L)
 		cfg.send_rate = (int)opt_int(L, 1, "send_rate", 0);
 		cfg.max_lookups = (int)opt_int(L, 1, "max_lookups", 0);
 		cfg.node_timeout_ms = (int)opt_int(L, 1, "node_timeout_ms", 0);
+		cfg.query_timeout_ms = (int)opt_int(L, 1, "query_timeout_ms", 0);
 		lua_getfield(L, 1, "id");
 		if (!lua_isnil(L, -1)) {
 			parse_node_id(L, -1, id);

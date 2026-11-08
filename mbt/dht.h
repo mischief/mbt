@@ -38,6 +38,7 @@ struct mbt_dht_config {
 	int send_rate;              /* queries per second; default 50 */
 	int max_lookups;            /* lookups at once, up to 256, about 13 KB each; default 8 */
 	int node_timeout_ms;        /* then a node counts as silent in a lookup; default 2000 */
+	int query_timeout_ms;       /* then mbt_dht_query fails; default 5000 */
 	mbt_dht_verify_cb verify;   /* NULL = the built-in ed25519 check */
 	void *verify_arg;
 	const void *state;          /* from mbt_dht_export: our id, unless node_id, and nodes */

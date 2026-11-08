@@ -66,11 +66,12 @@ static char host_ip[NI_MAXHOST];
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: mbt-dht-check [-a port] [-f file] [-j window] [-v] host:port "
+	fprintf(stderr, "usage: mbt-dht-check [-a port] [-f file] [-j window] [-t ms] [-v] host:port "
 	        "[infohash ...]\n"
 	        "  -a port    announce this peer port, then check that it took\n"
 	        "  -f file    read infohashes from file, one per line, - for stdin\n"
 	        "  -j window  queries in flight (default %d)\n"
+	        "  -t ms      wait this long for each reply (default 5000)\n"
 	        "  -v         print one line per infohash\n", WINDOW_DEFAULT);
 	exit(2);
 }
@@ -309,15 +310,17 @@ parse_node(char *arg)
 int
 main(int argc, char *argv[])
 {
+	int reply_ms = 0;
 	size_t window = WINDOW_DEFAULT, with_peers = 0, nodes_only = 0, silent = 0, told = 0;
 	const char *list = NULL;
 	int ch, rv;
 
-	while ((ch = getopt(argc, argv, "a:f:j:vh")) != -1) {
+	while ((ch = getopt(argc, argv, "a:f:j:t:vh")) != -1) {
 		switch (ch) {
 		case 'a': announce_port = (uint16_t)mbt_arg_int(optarg, 1, UINT16_MAX); break;
 		case 'f': list = optarg; break;
 		case 'j': window = (size_t)mbt_arg_int(optarg, 1, 128); break;
+		case 't': reply_ms = (int)mbt_arg_int(optarg, 1, 600000); break;
 		case 'v': verbose = 1; break;
 		default: usage();
 		}
@@ -338,7 +341,7 @@ main(int argc, char *argv[])
 	arc4random_buf(my_id, sizeof(my_id));
 	if ((rv = mbt_ev_new_default(&ev)) < 0)
 		errx(2, "event loop: %s", strerror(-rv));
-	struct mbt_dht_config cfg = {.ev = ev, .node_id = my_id};
+	struct mbt_dht_config cfg = {.ev = ev, .node_id = my_id, .query_timeout_ms = reply_ms};
 
 	if ((rv = mbt_dht_new(&dht, &cfg)) < 0)
 		errx(2, "dht: %s", strerror(-rv));

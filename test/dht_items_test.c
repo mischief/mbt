@@ -16,6 +16,7 @@
 
 #define NODES 6
 #define WAIT_STEPS 2000          /* 20 seconds at 10 ms */
+#define NODE_TIMEOUT_MS 200     /* a freed node holds a search this long */
 #define DHT_LOOKUPS 12           /* above the default of 8 */
 #define STALE_ID "ssssssssssssssssssss"
 
@@ -63,6 +64,44 @@ reject_all(const uint8_t k[MBT_DHT_PUBKEY_LEN], const uint8_t sig[MBT_DHT_SIG_LE
            const void *buf, size_t len, void *arg)
 {
 	return 0;
+}
+
+/* Each node knows at least n others. */
+static int
+all_know(int n)
+{
+	for (int i = 0; i < NODES; i++)
+		if (mbt_dht_node_count(node[i]) < n)
+			return 0;
+	return 1;
+}
+
+struct has_id {
+	const uint8_t *id;
+	int found;
+};
+
+static void
+has_id_cb(const uint8_t id[20], const char *addr, uint16_t port, void *arg)
+{
+	struct has_id *h = arg;
+
+	(void)addr; (void)port;
+	h->found |= memcmp(id, h->id, 20) == 0;
+}
+
+/* Each node has id in its routing table. */
+static int
+all_have(const uint8_t *id)
+{
+	for (int i = 0; i < NODES; i++) {
+		struct has_id h = {.id = id};
+
+		mbt_dht_foreach_node(node[i], has_id_cb, &h);
+		if (!h.found)
+			return 0;
+	}
+	return 1;
 }
 
 /* Returns the 10 ms steps it took. */
@@ -203,7 +242,7 @@ main(void)
 
 	assert(mbt_ev_new_default(&ev) == 0);
 	for (int i = 0; i < NODES; i++) {
-		struct mbt_dht_config cfg = {.ev = ev};
+		struct mbt_dht_config cfg = {.ev = ev, .node_timeout_ms = NODE_TIMEOUT_MS};
 
 		assert(mbt_dht_new(&node[i], &cfg) == 0);
 	}
@@ -211,11 +250,10 @@ main(void)
 		for (int i = 0; i < NODES; i++)
 			assert(mbt_dht_bootstrap(node[i], "127.0.0.1",
 			                         mbt_dht_port(node[(i + 1) % NODES])) == 0);
-		for (int i = 0; i < 100; i++)
+		for (int i = 0; i < 100 && !all_know(2); i++)
 			mbt_ev_step(ev, 10);
 	}
-	for (int i = 0; i < NODES; i++)
-		assert(mbt_dht_node_count(node[i]) >= 2);
+	assert(all_know(2));
 
 	assert(mbt_hex_decode(seed, 32, "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60") >= 0);
 	mbt_ed25519_public_key(k, seed);
@@ -260,7 +298,7 @@ main(void)
 		                           NULL, NULL) == 0);
 		for (int i = 0; i < NODES; i++)
 			assert(mbt_dht_bootstrap(liar, "127.0.0.1", mbt_dht_port(node[i])) == 0);
-		for (int i = 0; i < 100; i++)
+		for (int i = 0; i < 300 && !all_have(mbt_dht_node_id(liar)); i++)
 			mbt_ev_step(ev, 10);
 		memset(&r, 0, sizeof(r));
 		assert(mbt_dht_search_mutable(node[4], k, "feed", 4, found_cb, done_cb, &r) == 0);
@@ -301,7 +339,8 @@ main(void)
 		assert(mbt_dht_new(&refuser, &cfg) == 0);
 		assert(mbt_dht_bootstrap(pub, "127.0.0.1", mbt_dht_port(refuser)) == 0);
 		assert(mbt_dht_bootstrap(refuser, "127.0.0.1", mbt_dht_port(pub)) == 0);
-		for (int i = 0; i < 100; i++)
+		for (int i = 0; i < 100 && (mbt_dht_node_count(pub) == 0 ||
+		                             mbt_dht_node_count(refuser) == 0); i++)
 			mbt_ev_step(ev, 10);
 		sign(sig, seed, "feed", 2, "6:second");
 		memset(&r, 0, sizeof(r));

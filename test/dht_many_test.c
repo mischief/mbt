@@ -305,6 +305,45 @@ test_bootstrap_lookups(struct mbt_storage *st)
 	close(fd);
 }
 
+/* The dht_retry timer: a download with few peers looks up again that often. */
+static void
+test_dht_retry(void)
+{
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
+	    .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
+	    .timers = {.maintain_interval = 1, .dht_retry = 1}};
+	struct mbt_storage_memory *m = mbt_storage_memory_new();
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	socklen_t slen = sizeof(sin);
+	struct mbt_torrent *t;
+	struct mbt_session *s;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0), lookups = 0;
+	time_t end;
+	uint8_t buf[2048];
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0 && bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sin, &slen) == 0);
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_enable_dht_local(s) == 0);
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", ntohs(sin.sin_port)) == 0);
+	t = boot_torrent(s, "retry", 0, 0, m);
+	/* Each lookup sends one get_peers to the only node. The default 10 s gives one. */
+	end = time(NULL) + 4;
+	while (lookups < 3 && time(NULL) < end) {
+		ssize_t n;
+
+		mbt_ev_step(ev, 10);
+		while ((n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
+			lookups += memmem(buf, n, mbt_torrent_infohash(t)->hash_sha1, 20) != NULL;
+	}
+	assert(lookups >= 3);
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(m);
+	close(fd);
+}
+
 /*
  * The add dht field and the session dht_no_torrents field select the torrents
  * the session looks up. The bootstrap and the add both start lookups.
@@ -313,7 +352,8 @@ static void
 test_no_dht(int no_torrents)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .dht_no_torrents = no_torrents, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
+	    .dht_no_torrents = no_torrents,
+	    .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
 	    .timers = {.maintain_interval = 3600}};
 	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
 	struct mbt_storage_memory *m3 = mbt_storage_memory_new();
@@ -538,6 +578,7 @@ main(void)
 	test_no_dht(0);
 	test_no_dht(1);
 	test_node_timeout(silent_port());
+	test_dht_retry();
 	mbt_storage_unref(st);
 	mbt_dht_free(probe);
 	mbt_dht_free(node);

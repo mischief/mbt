@@ -82,7 +82,8 @@ one(int disable_tcp, int disable_utp, const char *name)
 
 	/* first dial: reaches ourselves, rejected, address learned */
 	mbt_session_add_peer(s, ih, "127.0.0.1", port, MBT_SOURCE_TRACKER, 0);
-	run_for(3000000);
+	for (int i = 0; i < 300 && self_rejects == 0; i++)
+		mbt_ev_step(ev, 10);
 	assert(self_rejects > 0 && "self connection was not detected");
 
 	/* every later attempt is skipped before dialing */

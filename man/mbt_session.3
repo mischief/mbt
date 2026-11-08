@@ -366,6 +366,56 @@ is set in
 .Vt struct mbt_session_config .
 With the session lookups off, the caller can still use the node from
 .Fn mbt_session_dht .
+.Sh TIMERS
+.Fa cfg->timers
+is a
+.Vt struct mbt_timers .
+Each field is in seconds, and 0 takes the default.
+Short values suit tests and LAN use.
+.Bl -tag -width tracker_min_interval
+.It Fa maintain_interval
+The maintenance pass: dials, DHT lookups and announces.
+Default 5.
+.It Fa choke_interval
+The choke round, which picks the peers to unchoke.
+Default 10.
+.It Fa pex_interval
+PEX messages to each peer.
+Default 60.
+.It Fa request_timeout
+A block request with no answer goes to another peer.
+Default 15.
+.It Fa keepalive_interval
+Not used.
+.It Fa snub_timeout
+A peer that sends no data for this long is snubbed.
+Default 60.
+.It Fa dht_refresh
+DHT lookups and announces of each torrent.
+Default 900.
+.It Fa dht_retry
+A download with fewer than 5 peers looks up peers on the DHT again this often.
+Default 10.
+.It Fa lsd_interval
+LSD announces of each torrent, in five packets.
+Default 300.
+.It Fa tracker_interval
+The longest tracker interval to obey.
+Default 1800.
+.It Fa tracker_min_interval
+The shortest tracker interval to obey.
+Default 5.
+.It Fa connect_timeout
+A dial that does not connect in this time fails.
+Default 10.
+.It Fa accept_timeout
+An accepted peer must send a handshake in this time.
+Default 30.
+.It Fa announce_retry
+The first retry of a failed announce.
+Each retry doubles it, up to 300.
+Default 5.
+.El
 .Sh RETURN VALUES
 Functions returning
 .Ft int

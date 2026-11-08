@@ -16,6 +16,8 @@ struct mbt_timers {
 	int connect_timeout;     /* default 10 */
 	int accept_timeout;      /* default 30: accepted peer must send a BT handshake */
 	int announce_retry;      /* default 5: first retry of a failed announce, doubles to 300 */
+	int dht_retry;           /* default 10: DHT lookup again for a download with under 5 peers */
+	int tracker_min_interval; /* default 5: the shortest tracker interval to obey */
 };
 
 #endif

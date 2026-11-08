@@ -36,7 +36,8 @@ static struct mbt_session *
 new_session(struct mbt_storage_memory *m)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1,
-	    .default_storage = mbt_storage_memory_storage(m)};
+	    .default_storage = mbt_storage_memory_storage(m),
+	    .timers = {.choke_interval = 1}};
 	struct mbt_session *s;
 
 	assert(mbt_session_new(&s, &cfg) == 0);
@@ -61,7 +62,8 @@ test_no_upload(const unsigned char *enc, size_t enc_len)
 	test_wait_verified(ev, lt);
 	assert(mbt_session_add_peer(leech, mbt_torrent_infohash(lt), "127.0.0.1",
 	                            mbt_session_listen_port(seed), MBT_SOURCE_MANUAL, 0) == 0);
-	for (int i = 0; i < 300; i++)
+	/* Past a choke round: an unchoke must still send nothing. */
+	for (int i = 0; i < 150; i++)
 		mbt_ev_step(ev, 10);
 	assert(mbt_torrent_peer_count(lt) == 1);
 	assert(mbt_torrent_have_count(lt) == 0);

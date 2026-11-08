@@ -43,13 +43,14 @@ OUT=$("$CHECK" "localhost:$PORT" "$A") || fail "host name: $OUT"
 "$CHECK" "127.0.0.1:$PORT" nothex 2>/dev/null
 [ $? -eq 2 ] || fail "bad hash status"
 kill $NODE
-OUT=$(timeout 20 "$CHECK" "127.0.0.1:$PORT" "$A") && fail "dead node passed"
+# -t 300: with the default reply timeout of 5 s, the 3 s limit stops the run.
+OUT=$(timeout 3 "$CHECK" -t 300 "127.0.0.1:$PORT" "$A") && fail "dead node passed"
 case $OUT in
 "checked 1: peers 0, no peers 0, no reply 1") ;;
 *) fail "dead node summary: $OUT" ;;
 esac
 # A node that does not answer the first queries ends the run.
-ERR=$(timeout 8 "$CHECK" -j 1 -f "$LIST" "127.0.0.1:$PORT" 2>&1)
+ERR=$(timeout 3 "$CHECK" -t 300 -j 1 -f "$LIST" "127.0.0.1:$PORT" 2>&1)
 [ $? -eq 1 ] || fail "dead node list status: $ERR"
 case $ERR in
 *"no reply") ;;

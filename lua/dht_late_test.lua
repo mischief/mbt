@@ -19,14 +19,14 @@ local function check()
 	math.randomseed(os.time())
 	local port = 20000 + math.random(20000)
 	local boot = {"127.0.0.1:" .. port}
-	local timers = {maintain_interval = 1}
+	local timers = {maintain_interval = 1, dht_retry = 1}
 	local seed = assert(mbt.session{dir = tmp .. "/seed", dht = true, dht_bootstrap = boot,
-	    timers = timers})
+	    dht_node_timeout_ms = 200, timers = timers})
 	local done
 	mbt.run(function()
 		local s = assert(seed:add_torrent_buf(torrent))
 		assert(s:wait())
-		mbt.sleep(2000)
+		mbt.sleep(500)
 		-- The first lookup found nobody. Now a node comes up.
 		local node = assert(mbt.dht{port = port})
 		local leech = assert(mbt.session{dir = tmp .. "/leech", dht = true,

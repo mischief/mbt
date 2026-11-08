@@ -46,7 +46,8 @@ transfer(struct mbt_ev *ev, const unsigned char *enc, size_t enc_len, int use_ut
 	struct mbt_storage_memory *sm = mbt_storage_memory_new();
 	struct mbt_storage_memory *lm = mbt_storage_memory_new();
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = !use_utp, .disable_tcp = use_utp,
-	    .default_storage = mbt_storage_memory_storage(sm)};
+	    .default_storage = mbt_storage_memory_storage(sm),
+	    .timers = {.maintain_interval = 1}};
 	struct mbt_session *seed, *leech;
 	struct mbt_torrent *st, *lt;
 	time_t start;

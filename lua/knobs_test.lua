@@ -104,6 +104,18 @@ local function check()
 	n:close()
 	assert(not pcall(mbt.session, {dht = true, dht_bootstrap = false, dht_node_timeout_ms = -1}))
 	assert(mbt.session{dht = true, dht_bootstrap = false, dht_node_timeout_ms = 200}):close()
+
+	-- Each of these reaches the binding: a negative value is an error.
+	assert(not pcall(mbt.dht, {port = 0, query_timeout_ms = -1}))
+	assert(not pcall(mbt.dht, {port = 0, wait_ms = -1}))
+	for _, opt in ipairs({"dht_query_timeout_ms", "dht_wait_ms"}) do
+		assert(not pcall(mbt.session, {[opt] = -1}), opt)
+	end
+	for _, t in ipairs({"accept_timeout", "announce_retry", "dht_retry",
+	    "tracker_min_interval"}) do
+		assert(not pcall(mbt.session, {timers = {[t] = -1}}), t)
+		assert(mbt.session{timers = {[t] = 1}}):close()
+	end
 end
 
 local ok, err = pcall(check)

@@ -502,11 +502,12 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 				mbt_tracker_announce(st->trackers[i], &treq, s->http, s->http_arg);
 		}
 
-		/* DHT re-lookup every 5 min if incomplete and few peers */
+		/* An incomplete torrent looks up peers on the DHT again. */
 		if (s->dht && !mbt_torrent_complete(st->torrent) && session_dht_for(st)) {
 			time_t now = time(NULL);
-			/* Re-lookup aggressively (10s) when few peers, otherwise dht_refresh */
-			int interval = mbt_torrent_peer_count(st->torrent) < 5 ? 10 : s->timers.dht_refresh;
+			/* Look up again soon while few peers, else at dht_refresh. */
+			int interval = mbt_torrent_peer_count(st->torrent) < 5 ? s->timers.dht_retry :
+			               s->timers.dht_refresh;
 			if (now - st->last_dht_lookup >= interval) {
 				st->last_dht_lookup = now;
 				session_dht_request(s, st, DHT_WANT_PEERS);
@@ -1273,6 +1274,8 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	if (!s->timers.connect_timeout) s->timers.connect_timeout = 10;
 	if (!s->timers.accept_timeout) s->timers.accept_timeout = 30;
 	if (!s->timers.announce_retry) s->timers.announce_retry = 5;
+	if (!s->timers.dht_retry) s->timers.dht_retry = 10;
+	if (!s->timers.tracker_min_interval) s->timers.tracker_min_interval = 5;
 	s->max_peers = cfg->max_peers ? cfg->max_peers : 30;
 	s->max_pieces_per_peer = cfg->max_pieces_per_peer ? cfg->max_pieces_per_peer : 4;
 	s->min_peers_before_download = cfg->min_peers_before_download;
@@ -2154,8 +2157,8 @@ session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *ar
 		/* Use configured interval if shorter than server's */
 		if (s->timers.tracker_interval > 0 && s->timers.tracker_interval < interval)
 			interval = s->timers.tracker_interval;
-		/* Clamp: min 5s, max 1h */
-		if (interval < 5) interval = 5;
+		if (interval < s->timers.tracker_min_interval)
+			interval = s->timers.tracker_min_interval;
 		if (interval > 3600) interval = 3600;
 		st->announce_interval = interval;
 		/* Add jitter: 75%-125% of interval to prevent thundering herd */

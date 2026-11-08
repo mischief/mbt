@@ -15,7 +15,7 @@
 #include "mbt/tracker.h"
 
 #define REPLY_900 "d8:intervali900e5:peers0:e"
-#define REPLY_5 "d8:intervali5e5:peers0:e"
+#define REPLY_1 "d8:intervali1e5:peers0:e"
 
 static struct mbt_ev *ev;
 static struct mbt_storage_memory *mem;
@@ -82,7 +82,7 @@ start(const char *name, int two_trackers)
 
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .http = fake_http,
 	    .default_storage = mbt_storage_memory_storage(mem),
-	    .timers = {.announce_retry = 1}};
+	    .timers = {.announce_retry = 1, .tracker_min_interval = 1}};
 
 	calls_a = calls_b = started_a = 0;
 	assert(mbt_session_new(&s, &cfg) == 0);
@@ -130,10 +130,11 @@ test_later_failure(void)
 	struct mbt_session *s;
 
 	memset(script, 0, sizeof(script));
-	script[0] = REPLY_5;
+	script[0] = REPLY_1;
 	script[2] = script[3] = REPLY_900;
 	s = start("later", 0);
-	run(15, 3);
+	/* tracker_min_interval 1 lets the reply of 1 s set the pace. */
+	run(4, 3);
 	assert(calls_a == 3);
 	assert(started_a == 1);
 	mbt_session_free(s);

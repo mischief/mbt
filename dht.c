@@ -297,6 +297,7 @@ struct mbt_dht {
 	int stored_max;
 	int peer_ttl;              /* seconds an announce lasts */
 	uint64_t node_timeout_ms;  /* then a node counts as silent in a lookup */
+	uint64_t query_timeout_us; /* then a raw query fails with ETIMEDOUT */
 	time_t stored_swept;       /* last run of stored_expire */
 
 	/* Active lookups */
@@ -1966,7 +1967,7 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 {
 	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl < 0 || cfg->send_rate < 0 ||
 	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS ||
-	    cfg->node_timeout_ms < 0)
+	    cfg->node_timeout_ms < 0 || cfg->query_timeout_ms < 0)
 		return -EINVAL;
 	struct dht_state st = {0};
 
@@ -1995,6 +1996,8 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	d->items = calloc((size_t)d->item_max, sizeof(*d->items));
 	d->lookup_max = cfg->max_lookups ? cfg->max_lookups : DHT_DEFAULT_LOOKUPS;
 	d->node_timeout_ms = cfg->node_timeout_ms ? (uint64_t)cfg->node_timeout_ms : LOOKUP_NODE_TIMEOUT_MS;
+	d->query_timeout_us = cfg->query_timeout_ms ? (uint64_t)cfg->query_timeout_ms * 1000 :
+	                     QUERY_TIMEOUT_US;
 	d->lookups = calloc((size_t)d->lookup_max, sizeof(*d->lookups));
 	if (!d->buckets || !d->stored || !d->items || !d->lookups) {
 		free(d->buckets);
@@ -2442,7 +2445,7 @@ mbt_dht_query(struct mbt_dht *d, const char *addr, uint16_t port, const char *qn
 	free(enc);
 	if (rv < 0)
 		goto fail;
-	rv = mbt_ev_timer_new(d->ev, &q->timer, QUERY_TIMEOUT_US, query_timeout_cb, q);
+	rv = mbt_ev_timer_new(d->ev, &q->timer, d->query_timeout_us, query_timeout_cb, q);
 	if (rv < 0)
 		goto fail;
 	SLIST_INSERT_HEAD(&d->queries, q, entry);

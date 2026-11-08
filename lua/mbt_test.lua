@@ -605,14 +605,14 @@ do
 		shelf:close()
 
 		-- silent nodes cost a lookup little more than one node timeout
-		local slowpoke = assert(mbt.dht())
+		local slowpoke = assert(mbt.dht{node_timeout_ms = 300})
 		for p = 1, 6 do
 			assert(slowpoke:bootstrap("127.0.0.1", 1000 + p))
 		end
 		local t0 = mbt.now_ms()
 		assert(slowpoke:get_peers(string.rep("31", 20)))
 		local took = mbt.now_ms() - t0
-		assert(took < 4000, took)
+		assert(took < 1200, took)
 		slowpoke:close()
 
 		-- a lookup across many nodes tells only the closest ones
@@ -634,11 +634,13 @@ do
 		end
 
 		-- a node that reaches itself forgets the entry, and does not answer
-		local own = assert(mbt.dht())
+		local own = assert(mbt.dht{query_timeout_ms = 300})
 		assert(own:bootstrap("127.0.0.1", own:port()))
 		mbt.sleep(50)
 		assert(own:node_count() == 0)
-		assert(({own:query("127.0.0.1", own:port(), "ping")})[3] ~= nil)
+		local q0 = mbt.now_ms()
+		assert(({own:query("127.0.0.1", own:port(), "ping")})[3] == mbt.errno.ETIMEDOUT)
+		assert(mbt.now_ms() - q0 < 1000, "query_timeout_ms")
 		own:close()
 
 		-- a bootstrap placeholder is replaced, and never told to other nodes
