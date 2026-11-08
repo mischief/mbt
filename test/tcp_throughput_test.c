@@ -27,6 +27,7 @@
 
 #include "mbt/event.h"
 #include "mbt/conn.h"
+#include "test_util.h"
 
 static struct mbt_ev *g_ev;
 
@@ -165,11 +166,8 @@ tcp_pair(int *cli_fd, int *srv_fd)
 	if (getsockname(ln, (struct sockaddr *)&a, &al) < 0) return -1;
 	if (listen(ln, 1) < 0) return -1;
 
-	int cf = socket(AF_INET, SOCK_STREAM, 0);
+	int cf = test_connect(g_ev, &a);
 	if (cf < 0) return -1;
-	/* nonblocking connect on loopback completes effectively immediately */
-	if (connect(cf, (struct sockaddr *)&a, sizeof(a)) < 0 && errno != EINPROGRESS)
-		return -1;
 	int sf = accept(ln, NULL, NULL);
 	if (sf < 0) return -1;
 	close(ln);
