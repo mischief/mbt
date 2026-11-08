@@ -3027,6 +3027,7 @@ mbt_torrent_add_peer(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer
 		free(tp);
 		return rv;
 	}
+	mbt_peer_set_keepalive(peer, t->timers.keepalive_interval);
 
 	mbt_peer_set_our_metadata_size(peer, t->metadata_len);
 	if (mbt_session_reqq(t->session) > 0)
@@ -3070,6 +3071,7 @@ mbt_torrent_add_peer_incoming(struct mbt_torrent *t, struct mbt_conn *conn,
 		free(tp);
 		return rv;
 	}
+	mbt_peer_set_keepalive(peer, t->timers.keepalive_interval);
 
 	tp->peer    = peer;
 	tp->torrent = t;

@@ -424,7 +424,8 @@ Default 60.
 A block request with no answer goes to another peer.
 Default 15.
 .It Fa keepalive_interval
-Not used.
+Keepalives to each peer: the first after this, then each half of it.
+Default 120.
 .It Fa snub_timeout
 A peer that sends no data for this long is snubbed.
 Default 60.

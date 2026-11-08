@@ -37,7 +37,8 @@
 .Nm mbt_peer_source ,
 .Nm mbt_peer_version ,
 .Nm mbt_peer_yourip ,
-.Nm mbt_peer_set_our_listen_port
+.Nm mbt_peer_set_our_listen_port ,
+.Nm mbt_peer_set_keepalive
 .Nd BitTorrent peer wire protocol state machine
 .Sh SYNOPSIS
 .In mbt/peer.h
@@ -109,6 +110,8 @@
 .Fn mbt_peer_yourip "struct mbt_peer *p"
 .Ft void
 .Fn mbt_peer_set_our_listen_port "struct mbt_peer *p" "uint16_t port"
+.Ft void
+.Fn mbt_peer_set_keepalive "struct mbt_peer *p" "int sec"
 .Sh DESCRIPTION
 A peer represents the local end of a BitTorrent wire protocol connection.
 It drives the state machine from handshake through active data exchange,
@@ -191,6 +194,18 @@ updates the peer's piece count after metadata is received,
 applying any deferred HAVE_ALL bitfield.
 These three are called internally by the session layer when the
 relevant state becomes available.
+.Pp
+.Fn mbt_peer_set_keepalive
+sends the first keepalive
+.Fa sec
+seconds from now, and then one each
+.Fa sec
+/ 2 seconds.
+The default is 120.
+The torrent sets it from
+.Fa keepalive_interval ,
+see TIMERS in
+.Xr mbt_session 3 .
 .Sh RETURN VALUES
 Functions returning
 .Ft int

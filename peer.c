@@ -44,6 +44,7 @@ enum {
 /* Handshake reserved byte flags */
 
 struct mbt_peer {
+	uint64_t keepalive_us;  /* the first keepalive after this, then each half */
 	enum mbt_peer_state state;
 	struct mbt_ev *ev;
 	struct mbt_conn *conn;
@@ -161,11 +162,13 @@ peer_error(struct mbt_peer *p, int err)
 
 /* --- Keepalive timer --- */
 
+#define KEEPALIVE_US (120 * 1000000ULL)
+
 static void
 peer_keepalive_cb(struct mbt_ev_timer *timer, void *v)
 {
 	struct mbt_peer *p = v;
-	mbt_ev_timer_mod(timer, 60 * 1000000ULL);
+	mbt_ev_timer_mod(timer, p->keepalive_us / 2);
 	peer_write(p, "\0\0\0\0", 4);
 }
 
@@ -919,7 +922,8 @@ mbt_peer_new(struct mbt_peer **out, struct mbt_ev *ev, struct mbt_conn *conn,
 	}
 
 	/* Keepalive timer */
-	rv = mbt_ev_timer_new(ev, &p->timer, 120 * 1000000ULL, peer_keepalive_cb, p);
+	p->keepalive_us = KEEPALIVE_US;
+	rv = mbt_ev_timer_new(ev, &p->timer, p->keepalive_us, peer_keepalive_cb, p);
 	if (rv < 0) {
 		free(p);
 		return rv;
@@ -986,7 +990,8 @@ mbt_peer_new_incoming(struct mbt_peer **out, struct mbt_ev *ev, struct mbt_conn 
 		mbt_conn_set_watermark(p->conn, 4);
 	}
 
-	rv = mbt_ev_timer_new(ev, &p->timer, 120 * 1000000ULL, peer_keepalive_cb, p);
+	p->keepalive_us = KEEPALIVE_US;
+	rv = mbt_ev_timer_new(ev, &p->timer, p->keepalive_us, peer_keepalive_cb, p);
 	if (rv < 0) { free(p); return rv; }
 
 	*out = p;
@@ -1439,4 +1444,14 @@ mbt_peer_send_metadata_data(struct mbt_peer *p, int piece, size_t total_size,
 	rv = peer_write_msg(p, msg, msglen);
 	free(msg);
 	return rv;
+}
+
+void
+mbt_peer_set_keepalive(struct mbt_peer *p, int sec)
+{
+	if (!p || sec <= 0)
+		return;
+	p->keepalive_us = (uint64_t)sec * 1000000ULL;
+	if (p->timer)
+		mbt_ev_timer_mod(p->timer, p->keepalive_us);
 }

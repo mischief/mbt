@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: ISC
-/* A choked peer that sends a request gets a reject, not a piece. */
+/* A choked peer that sends a request gets a reject, not a piece, and keepalives. */
 #include <arpa/inet.h>
 #include <assert.h>
 #include <fcntl.h>
@@ -28,7 +28,7 @@
 
 static uint8_t data[PIECE_LEN];
 static struct mbt_ev *ev;
-static int choked, rejected, pieces;
+static int choked, rejected, pieces, keepalives;
 static uint8_t rx[1 << 16];
 static size_t rx_len;
 
@@ -55,6 +55,8 @@ pump(int fd)
 				rejected++;
 			else if (rx[4] == BT_PIECE)
 				pieces++;
+		} else {
+			keepalives++;
 		}
 		memmove(rx, rx + 4 + len, rx_len - 4 - len);
 		rx_len -= 4 + len;
@@ -66,7 +68,7 @@ main(void)
 {
 	char path[] = "/tmp/mbt_choke_XXXXXX";
 	struct mbt_storage_memory *m = mbt_storage_memory_new();
-	struct mbt_session_config cfg = {.disable_utp = 1, .timers = {.choke_interval = 1},
+	struct mbt_session_config cfg = {.disable_utp = 1, .timers = {.choke_interval = 1, .keepalive_interval = 2},
 	    .default_storage = mbt_storage_memory_storage(m)};
 	struct mbt_session *s;
 	struct mbt_torrent *t;
@@ -127,6 +129,11 @@ main(void)
 	assert(rejected == 1);
 	assert(pieces == 0);
 	assert(mbt_torrent_bytes_uploaded(t) == 0);
+
+	/* keepalive_interval 2: the first after 2 s, then each second. */
+	for (int i = 0; i < 400 && keepalives < 2; i++)
+		pump(fd);
+	assert(keepalives >= 2);
 
 	close(fd);
 	mbt_session_free(s);
