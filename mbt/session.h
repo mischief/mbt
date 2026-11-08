@@ -33,6 +33,9 @@ struct mbt_add_torrent_cfg {
 	/* The data is whole: no verify at start, and each piece is hashed at its
 	 * first upload. A piece that does not match stops the torrent with EIO. */
 	int seed;
+	/* Session DHT lookups and announces for it: 0 = session default, 1 = on,
+	 * -1 = off. Off leaves mbt_session_dht for the caller to use. */
+	int dht;
 };
 
 /* MSE/PE policy for peer connections. */
@@ -74,6 +77,7 @@ struct mbt_session_config {
 	int announce_rate;     /* torrents announced per second, to all their trackers; 0 = 20 */
 	struct mbt_dht_config dht;  /* for mbt_session_enable_dht; ev and port are ignored */
 	int dht_no_bootstrap;       /* no default node; use mbt_session_dht_bootstrap */
+	int dht_no_torrents;        /* no DHT lookups for torrents unless an add sets dht */
 	int dht_session_lookups;    /* lookups the session runs at once; 0 = 3/4 of max_lookups */
 
 	struct mbt_timers timers;  /* 0-initialized = all defaults */

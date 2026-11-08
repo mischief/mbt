@@ -66,6 +66,8 @@ removed torrent.
   - `dht_session_lookups`: lookups the session's torrents run at once (default
     3/4 of `dht_max_lookups`). The rest stay free for `s:dht()` calls.
   - `dht_state`: a string from `d:export()`, for the session's DHT node.
+  - `dht_torrents`: `false` to run no DHT lookup or announce for the
+    torrents, unless an add sets `dht = true` (default `true`).
   - `announce_rate`: torrents announced to their trackers per second (default 20). More wait in a queue, new torrents first.
   - `picker`: `"rarest"` (default), `"random"` or `"sequential"`.
   - `upload_rate`, `download_rate`: bytes per second, 0 for no limit.
@@ -204,6 +206,9 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 - The add calls take `seed = true` for data known to be whole: the torrent has
   each piece at once, with no verify. Each piece is hashed at its first
   upload, and a bad one stops the torrent with EIO.
+- The add calls take `dht = false` to run no session DHT lookup or announce for
+  the torrent, or `dht = true` to run them past `dht_torrents = false`.
+  `s:dht()` calls still work for it.
 - `t:add_webseed(url)` adds a BEP 19 web seed, for a single-file torrent.
   `t:webseeds()` lists them.
   `t:webseed_bytes()` returns the bytes from web seeds.

@@ -999,6 +999,7 @@ l_session(lua_State *L)
 	cfg.dht.send_rate = (int)opt_int(L, 1, "dht_send_rate", 0);
 	cfg.dht.max_lookups = (int)opt_int(L, 1, "dht_max_lookups", 0);
 	cfg.dht_session_lookups = (int)opt_int(L, 1, "dht_session_lookups", 0);
+	cfg.dht_no_torrents = !opt_bool(L, 1, "dht_torrents", true);
 	lua_getfield(L, 1, "dht_state");
 	cfg.dht.state = luaL_optlstring(L, -1, NULL, &cfg.dht.state_len);
 	lua_pop(L, 1);
@@ -1134,6 +1135,10 @@ add_opts(lua_State *L, int idx, struct mbt_add_torrent_cfg *cfg,
 		opt_webseed(L, idx, &cfg->webseed);
 		cfg->no_upload = opt_bool(L, idx, "no_upload", false);
 		cfg->seed = opt_bool(L, idx, "seed", false);
+		lua_getfield(L, idx, "dht");
+		if (!lua_isnil(L, -1))
+			cfg->dht = lua_toboolean(L, -1) ? 1 : -1;
+		lua_pop(L, 1);
 	}
 	if (lua_isnoneornil(L, idx))
 		return 0;

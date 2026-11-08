@@ -218,9 +218,10 @@ test_busy_slots(uint16_t silent, struct mbt_storage *st)
 
 /* A torrent from a new file, with no data or with its file as data. */
 static struct mbt_torrent *
-boot_torrent(struct mbt_session *s, const char *name, int priv, struct mbt_storage_memory *m)
+boot_torrent(struct mbt_session *s, const char *name, int priv, int dht,
+    struct mbt_storage_memory *m)
 {
-	struct mbt_add_torrent_cfg ac = {.storage = m ? mbt_storage_memory_storage(m) : NULL};
+	struct mbt_add_torrent_cfg ac = {.storage = m ? mbt_storage_memory_storage(m) : NULL, .dht = dht};
 	struct mbt_metainfo *mi;
 	struct mbt_torrent *t;
 	unsigned char *enc;
@@ -265,9 +266,9 @@ test_bootstrap_lookups(struct mbt_storage *st)
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_lsd(s);
 	assert(mbt_session_enable_dht_local(s) == 0);
-	want = boot_torrent(s, "boot-want", 0, m1);
-	priv = boot_torrent(s, "boot-priv", 1, m2);
-	seed = boot_torrent(s, "boot-seed", 0, NULL);
+	want = boot_torrent(s, "boot-want", 0, 0, m1);
+	priv = boot_torrent(s, "boot-priv", 1, 0, m2);
+	seed = boot_torrent(s, "boot-seed", 0, 0, NULL);
 	for (int i = 0; i < 100 && !mbt_torrent_complete(seed); i++)
 		mbt_ev_step(ev, 10);
 	assert(mbt_torrent_complete(seed) && !mbt_torrent_complete(want));
@@ -288,6 +289,57 @@ test_bootstrap_lookups(struct mbt_storage *st)
 	mbt_session_free(s);
 	mbt_storage_memory_destroy(m1);
 	mbt_storage_memory_destroy(m2);
+	close(fd);
+}
+
+/*
+ * The add dht field and the session dht_no_torrents field select the torrents
+ * the session looks up. The bootstrap and the add both start lookups.
+ */
+static void
+test_no_dht(int no_torrents)
+{
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
+	    .dht_no_torrents = no_torrents, .dht = {.send_rate = 1000},
+	    .timers = {.maintain_interval = 3600}};
+	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
+	struct mbt_storage_memory *m3 = mbt_storage_memory_new();
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	socklen_t slen = sizeof(sin);
+	struct mbt_torrent *def, *on, *off;
+	struct mbt_session *s;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	int saw_def = 0, saw_on = 0, saw_off = 0;
+	uint8_t buf[2048];
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0 && bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sin, &slen) == 0);
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_enable_dht_local(s) == 0);
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", ntohs(sin.sin_port)) == 0);
+	def = boot_torrent(s, no_torrents ? "nodht-def1" : "nodht-def0", 0, 0, m1);
+	on = boot_torrent(s, no_torrents ? "nodht-on1" : "nodht-on0", 0, 1, m2);
+	off = boot_torrent(s, no_torrents ? "nodht-off1" : "nodht-off0", 0, -1, m3);
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", ntohs(sin.sin_port)) == 0);
+	for (int i = 0; i < 100; i++) {
+		ssize_t n;
+
+		mbt_ev_step(ev, 10);
+		while ((n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
+			saw_def |= memmem(buf, n, mbt_torrent_infohash(def)->hash_sha1, 20) != NULL;
+			saw_on |= memmem(buf, n, mbt_torrent_infohash(on)->hash_sha1, 20) != NULL;
+			saw_off |= memmem(buf, n, mbt_torrent_infohash(off)->hash_sha1, 20) != NULL;
+		}
+	}
+	assert(saw_def == !no_torrents);
+	assert(saw_on);
+	assert(!saw_off);
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(m1);
+	mbt_storage_memory_destroy(m2);
+	mbt_storage_memory_destroy(m3);
 	close(fd);
 }
 
@@ -440,6 +492,8 @@ main(void)
 	test_busy_slots(silent_port(), st);
 	test_user_share(silent_port(), st);
 	test_bootstrap_lookups(st);
+	test_no_dht(0);
+	test_no_dht(1);
 	mbt_storage_unref(st);
 	mbt_dht_free(probe);
 	mbt_dht_free(node);

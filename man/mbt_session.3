@@ -353,6 +353,19 @@ lookups of its own at once, by default 3/4 of the node's
 The other slots stay free for calls to the node from
 .Fn mbt_session_dht .
 More torrents wait in a queue, downloads first.
+.Pp
+Set
+.Fa dht
+in
+.Vt struct mbt_add_torrent_cfg
+to -1 to run no session lookup or announce for that torrent, or to 1 to run
+them.
+0 takes the session default: on, or off when
+.Fa dht_no_torrents
+is set in
+.Vt struct mbt_session_config .
+With the session lookups off, the caller can still use the node from
+.Fn mbt_session_dht .
 .Sh RETURN VALUES
 Functions returning
 .Ft int

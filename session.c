@@ -74,6 +74,7 @@ struct session_torrent {
 	time_t announce_lookup;  /* a lookup for the next announce started here */
 	int dht_want;            /* DHT_WANT_ bits; nonzero while on a dht_queue */
 	int dht_class;           /* DHT_Q_ index of that queue */
+	int no_dht;              /* the session runs no DHT lookup for it */
 	TAILQ_ENTRY(session_torrent) dht_entry;
 	TAILQ_ENTRY(session_torrent) announce_entry;
 	int announce_class;      /* ANNOUNCE_Q_ index while queued, -1 when not */
@@ -163,6 +164,7 @@ struct mbt_session {
 	int stops_pending;
 	int adding_fallbacks;
 	int dht_no_bootstrap;
+	int dht_no_torrents;
 	int dht_session_lookups;   /* 0 = from the node */
 	int dht_running;           /* lookups of ours in flight */
 	uint64_t down_gone;       /* totals of removed torrents */
@@ -444,6 +446,13 @@ session_lsd_wake(struct mbt_session *s)
 }
 
 static void session_dht_request(struct mbt_session *s, struct session_torrent *st, int want);
+
+/* The session runs DHT lookups for st. */
+static int
+session_dht_for(struct session_torrent *st)
+{
+	return !st->no_dht && !mbt_torrent_is_private(st->torrent);
+}
 static void session_dht_schedule(struct mbt_session *s);
 static void session_dht_unqueue(struct mbt_session *s, struct session_torrent *st);
 static void session_dht_close(struct mbt_session *s);
@@ -494,7 +503,7 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 		}
 
 		/* DHT re-lookup every 5 min if incomplete and few peers */
-		if (s->dht && !mbt_torrent_complete(st->torrent) && !mbt_torrent_is_private(st->torrent)) {
+		if (s->dht && !mbt_torrent_complete(st->torrent) && session_dht_for(st)) {
 			time_t now = time(NULL);
 			/* Re-lookup aggressively (10s) when few peers, otherwise dht_refresh */
 			int interval = mbt_torrent_peer_count(st->torrent) < 5 ? 10 : s->timers.dht_refresh;
@@ -506,7 +515,7 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 
 		/* DHT announce: tell the network we have this torrent (every 15 min) */
 		if (s->dht && mbt_torrent_have_count(st->torrent) > 0 &&
-		    !mbt_torrent_is_private(st->torrent)) {
+		    session_dht_for(st)) {
 			time_t now = time(NULL);
 
 			/* An announce needs fresh tokens, so it follows a lookup. */
@@ -1291,6 +1300,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	s->dht_cfg.state = NULL;
 	s->dht_cfg.state_len = 0;
 	s->dht_no_bootstrap = cfg->dht_no_bootstrap;
+	s->dht_no_torrents = cfg->dht_no_torrents;
 	s->dht_session_lookups = cfg->dht_session_lookups;
 
 	STAILQ_INIT(&s->torrents);
@@ -1961,7 +1971,7 @@ mbt_session_dht_get_peers(struct mbt_session *s, struct mbt_infohash *ih)
 
 	if (!s->dht) return;
 	if ((st = session_find(s, ih)) != NULL) {
-		if (!mbt_torrent_is_private(st->torrent))
+		if (session_dht_for(st))
 			session_dht_request(s, st, DHT_WANT_PEERS);
 	} else {
 		(void)session_dht_start(s, ih, 0);
@@ -2462,6 +2472,7 @@ mbt_session_add_infohash(struct mbt_session *s, struct mbt_infohash *ih,
 	if (!st)
 		return -ENOMEM;
 	st->announce_class = -1;
+	st->no_dht = acfg && acfg->dht ? acfg->dht < 0 : s->dht_no_torrents;
 
 	struct mbt_storage *stor = (acfg && acfg->storage) ? acfg->storage : s->default_storage;
 
@@ -2502,7 +2513,7 @@ mbt_session_add_infohash(struct mbt_session *s, struct mbt_infohash *ih,
 	st->ih = mbt_infohash_ref(ih);
 	STAILQ_INSERT_TAIL(&s->torrents, st, next);
 
-	if (s->dht && st->torrent && !mbt_torrent_is_private(st->torrent))
+	if (s->dht && st->torrent && session_dht_for(st))
 		mbt_session_dht_get_peers(s, ih);
 
 	if (s->lsd && s->listen_port > 0 && !mbt_torrent_is_private(st->torrent))
