@@ -997,6 +997,7 @@ l_session(lua_State *L)
 	cfg.picker = opt_picker(L, 1);
 	cfg.dht.max_stored = (int)opt_int(L, 1, "dht_max_stored", 0);
 	cfg.dht.send_rate = (int)opt_int(L, 1, "dht_send_rate", 0);
+	cfg.dht.max_lookups = (int)opt_int(L, 1, "dht_max_lookups", 0);
 	cfg.announce_rate = (int)opt_int(L, 1, "announce_rate", 0);
 	opt_timers(L, 1, &cfg.timers);
 	lsd = cfg.mbt_lsd_announce != 0;
@@ -2264,6 +2265,7 @@ l_dht(lua_State *L)
 		cfg.max_stored = (int)opt_int(L, 1, "max_stored", 0);
 		cfg.max_items = (int)opt_int(L, 1, "max_items", 0);
 		cfg.send_rate = (int)opt_int(L, 1, "send_rate", 0);
+		cfg.max_lookups = (int)opt_int(L, 1, "max_lookups", 0);
 		lua_getfield(L, 1, "id");
 		if (!lua_isnil(L, -1)) {
 			parse_node_id(L, -1, id);

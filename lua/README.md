@@ -60,6 +60,9 @@ removed torrent.
     Fallback trackers are not saved.
   - `dht_max_stored`: infohashes the session's DHT node stores (default 64).
   - `dht_send_rate`: queries per second from the session's DHT node (default 50).
+  - `dht_max_lookups`: lookups at once in the session's DHT node, up to 256
+    (default 8). The session's torrents share them with `s:dht()` calls, and
+    wait for a free one.
   - `announce_rate`: torrents announced to their trackers per second (default 20). More wait in a queue, new torrents first.
   - `picker`: `"rarest"` (default), `"random"` or `"sequential"`.
   - `upload_rate`, `download_rate`: bytes per second, 0 for no limit.
@@ -221,9 +224,10 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 ## DHT
 
 `mbt.dht{port = 0, id = hex, verify = fn, peer_ttl = 7200, max_stored = 64,
-max_items = 64, send_rate = 50}` makes a DHT node on its own, with
+max_items = 64, send_rate = 50, max_lookups = 8}` makes a DHT node on its own, with
 no session. `port` 0 binds a free port. `id` is 40 hex digits, and the default
-comes from the machine and port. `verify` is `function(k, sig, payload)` for
+comes from the machine and port. `max_lookups` is how many lookups run at
+once, up to 256: each get_peers, search and publish takes one. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
 the node checks the ed25519 signature itself.
@@ -235,8 +239,8 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 - `d:nodes()` returns the routing table: a list of tables with `id`, `addr`
   and `port`.
 - `d:get_peers(infohash)` waits inside a coroutine until the lookup ends, and
-  returns a list of tables with `addr` and `port`. Up to 8 lookups run at one
-  time.
+  returns a list of tables with `addr` and `port`. It fails with `EBUSY` when
+  all `max_lookups` slots are in use.
 - `d:announce(infohash, port)` announces to the nodes that gave a token in the
   last get_peers for this infohash, and returns how many.
 - `d:id()` returns our node id in hex.
@@ -261,7 +265,7 @@ tokens and signatures. These calls use the local store:
 - `d:get(target)` returns a table with `v`, and `k` and `seq` if mutable.
 
 These calls use the network. Each waits inside a coroutine, and takes one of
-the 8 lookup slots:
+the `max_lookups` slots, or fails with `EBUSY`:
 
 - `d:search(target)` returns `{v = value, raw = bytes}` for the immutable item
   with this target in hex, or `nil, "not found"`. `raw` is the bencoded value.

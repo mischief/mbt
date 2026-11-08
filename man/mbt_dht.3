@@ -84,9 +84,14 @@ When full, the oldest item gives way.
 sets how long an announce lasts, by default 7200 seconds.
 Announce again each hour.
 .Fa send_rate
-limits queries per second, by default 20.
+limits queries per second, by default 50.
+.Fa max_lookups
+sets how many lookups run at once, by default 8 and at most 256, about 13 KB
+each.
+Each get_peers, search and publish takes one.
 .Fa verify
-checks signatures of mutable items, and without it they are refused.
+checks signatures of mutable items, and without it the node checks the
+ed25519 signature itself.
 A session takes this configuration in its
 .Fa dht
 field.
@@ -168,7 +173,9 @@ An equal sequence number with the same value renews the item.
 These calls send get and put to the nodes closest to the target.
 Each takes a lookup slot, and returns
 .Er EBUSY
-when all slots are in use.
+when all
+.Fa max_lookups
+slots are in use.
 The callbacks must not free the node.
 .Bl -tag -width 12
 .It Fn mbt_dht_search_immutable

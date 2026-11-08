@@ -1674,6 +1674,8 @@ session_dht_next(struct mbt_session *s)
 	return TAILQ_FIRST(&s->dht_queue[DHT_Q_SEED]);
 }
 
+#define DHT_BUSY_RETRY_USEC 1000000ULL
+
 /* Start queued lookups. The node has a few slots, and a session can hold many torrents. */
 static void
 session_dht_pump_cb(struct mbt_ev_timer *timer, void *v)
@@ -1681,13 +1683,15 @@ session_dht_pump_cb(struct mbt_ev_timer *timer, void *v)
 	struct mbt_session *s = v;
 	struct session_torrent *st;
 
-	(void)timer;
 	while (s->dht && (st = session_dht_next(s)) != NULL) {
 		int announce = (st->dht_want & DHT_WANT_ANNOUNCE) != 0;
 		int rv = session_dht_start(s, st->ih, announce);
 
-		if (rv == -EBUSY)
+		/* Searches and publishes from the user also take slots, and end with no word to us. */
+		if (rv == -EBUSY) {
+			mbt_ev_timer_mod(timer, DHT_BUSY_RETRY_USEC);
 			return;
+		}
 		TAILQ_REMOVE(&s->dht_queue[st->dht_class], st, dht_entry);
 		st->dht_want = 0;
 		if (rv < 0 && announce)

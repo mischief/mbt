@@ -12,6 +12,7 @@
 
 #define NODES 6
 #define WAIT_STEPS 2000          /* 20 seconds at 10 ms */
+#define DHT_LOOKUPS 12           /* above the default of 8 */
 
 static struct mbt_ev *ev;
 static struct mbt_dht *node[NODES];
@@ -196,6 +197,30 @@ main(void)
 		assert(r.err == 0 && r.n == 0);
 		mbt_dht_free(refuser);
 		mbt_dht_free(pub);
+	}
+
+	/* max_lookups sets the slots: 1 to 256, and EBUSY past them. */
+	{
+		struct mbt_dht_config cfg = {.ev = ev, .max_lookups = DHT_LOOKUPS};
+		struct result slot[DHT_LOOKUPS + 1];
+		struct mbt_dht *d;
+
+		cfg.max_lookups = 257;
+		assert(mbt_dht_new(&d, &cfg) == -EINVAL);
+		cfg.max_lookups = DHT_LOOKUPS;
+		assert(mbt_dht_new(&d, &cfg) == 0);
+		/* A silent node keeps each search open. */
+		assert(mbt_dht_bootstrap(d, "127.0.0.1", 1) == 0);
+		memset(slot, 0, sizeof(slot));
+		for (int i = 0; i < DHT_LOOKUPS; i++)
+			assert(mbt_dht_search_mutable(d, k, "feed", 4, found_cb, done_cb,
+			                              &slot[i]) == 0);
+		assert(mbt_dht_search_mutable(d, k, "feed", 4, found_cb, done_cb,
+		                              &slot[DHT_LOOKUPS]) == -EBUSY);
+		mbt_dht_free(d);
+		for (int i = 0; i < DHT_LOOKUPS; i++)
+			assert(slot[i].done && slot[i].err == -ECANCELED);
+		assert(!slot[DHT_LOOKUPS].done);
 	}
 
 	/* A freed node ends its searches and publishes with -ECANCELED. */

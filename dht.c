@@ -54,7 +54,8 @@ struct mbt_ev_timer;
 #endif
 #define K 8              /* nodes per bucket */
 #define ALPHA 3          /* lookup parallelism */
-#define MAX_LOOKUPS 8    /* concurrent get_peers lookups */
+#define DHT_DEFAULT_LOOKUPS 8   /* lookups at once */
+#define DHT_MAX_LOOKUPS 256     /* about 13 KB each */
 #define TOKEN_LEN 8
 #define TXN_LEN 4
 #define NODE_COMPACT_LEN 26   /* 20 id + 4 ip + 2 port */
@@ -250,7 +251,8 @@ struct mbt_dht {
 	time_t stored_swept;       /* last run of stored_expire */
 
 	/* Active lookups */
-	struct dht_lookup lookups[MAX_LOOKUPS];
+	struct dht_lookup *lookups;
+	int lookup_max;
 
 	struct dht_rpc rpcs[MAX_RPCS];
 
@@ -847,8 +849,11 @@ dht_send_ping(struct mbt_dht *d, const struct sockaddr_storage *addr)
 static struct dht_lookup *
 lookup_find_for_target(struct mbt_dht *d, const uint8_t *target)
 {
-	/* A finished lookup keeps its tokens until its slot is reused. */
-	for (int i = 0; i < MAX_LOOKUPS; i++)
+	/*
+	 * A finished lookup keeps its tokens until its slot is reused. A new
+	 * lookup takes the lowest free slot, so the first match is the newest.
+	 */
+	for (int i = 0; i < d->lookup_max; i++)
 		if (d->lookups[i].node_count > 0 &&
 		    memcmp(d->lookups[i].target, target, 20) == 0)
 			return &d->lookups[i];
@@ -1388,7 +1393,7 @@ static struct lookup_node *
 lookup_match(struct mbt_dht *d, const uint8_t *txn, const struct sockaddr_storage *from,
              struct dht_lookup **lk)
 {
-	for (int i = 0; i < MAX_LOOKUPS; i++) {
+	for (int i = 0; i < d->lookup_max; i++) {
 		if (!d->lookups[i].active)
 			continue;
 		for (int j = 0; j < d->lookups[i].node_count; j++) {
@@ -1878,7 +1883,8 @@ mbt_dht_new(struct mbt_dht **out, const struct mbt_dht_config *cfg)
 int
 mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct mbt_udp_mux *mux)
 {
-	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl < 0 || cfg->send_rate < 0)
+	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl < 0 || cfg->send_rate < 0 ||
+	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS)
 		return -EINVAL;
 
 	struct mbt_dht *d = calloc(1, sizeof(*d));
@@ -1898,10 +1904,13 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	d->stored = calloc((size_t)d->stored_max, sizeof(*d->stored));
 	d->item_max = cfg->max_items ? cfg->max_items : DHT_DEFAULT_MAX_ITEMS;
 	d->items = calloc((size_t)d->item_max, sizeof(*d->items));
-	if (!d->buckets || !d->stored || !d->items) {
+	d->lookup_max = cfg->max_lookups ? cfg->max_lookups : DHT_DEFAULT_LOOKUPS;
+	d->lookups = calloc((size_t)d->lookup_max, sizeof(*d->lookups));
+	if (!d->buckets || !d->stored || !d->items || !d->lookups) {
 		free(d->buckets);
 		free(d->stored);
 		free(d->items);
+		free(d->lookups);
 		free(d);
 		return -ENOMEM;
 	}
@@ -1947,7 +1956,7 @@ mbt_dht_free(struct mbt_dht *d)
 	while (!SLIST_EMPTY(&d->queries))
 		query_finish(SLIST_FIRST(&d->queries), NULL, -ECANCELED);
 	/* A search or publish learns of the end. A get_peers does not. */
-	for (int i = 0; i < MAX_LOOKUPS; i++) {
+	for (int i = 0; d->lookups && i < d->lookup_max; i++) {
 		struct dht_lookup *lk = &d->lookups[i];
 
 		if (lk->active && lk->kind != LOOKUP_PEERS)
@@ -1965,6 +1974,7 @@ mbt_dht_free(struct mbt_dht *d)
 		free(d->items[i].salt);
 	}
 	free(d->items);
+	free(d->lookups);
 	/* Free routing table */
 	struct dht_bucket *b = d->buckets;
 	while (b) {
@@ -2050,7 +2060,7 @@ mbt_dht_bootstrap(struct mbt_dht *d, const char *addr, uint16_t port)
 static struct dht_lookup *
 lookup_alloc(struct mbt_dht *d, const uint8_t *target, enum lookup_kind kind)
 {
-	for (int i = 0; i < MAX_LOOKUPS; i++) {
+	for (int i = 0; i < d->lookup_max; i++) {
 		struct dht_lookup *lk = &d->lookups[i];
 
 		if (lk->active)

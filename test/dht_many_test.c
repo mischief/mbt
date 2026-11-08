@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: ISC
 /* A session with more torrents than lookup slots announces all of them. */
+#include <arpa/inet.h>
 #include <assert.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +23,7 @@
 #define WAIT_SEC 15              /* the session maintain timer runs each 5 s */
 #define PACE_RATE 20             /* queries per second, slow enough to fill the queue */
 #define PRIORITY_WAIT_SEC 5
+#define BUSY_TORRENTS 4
 
 static char tmpdir[] = "/tmp/mbt_dhtmany_XXXXXX";
 static struct mbt_ev *ev;
@@ -47,6 +52,23 @@ ask_stored(struct mbt_dht *probe, uint16_t port)
 	assert(mbt_dht_query(probe, "127.0.0.1", port, "sample_infohashes", a,
 	                     sample_reply, NULL) == 0);
 	mbt_be_unref(a);
+}
+
+/* A UDP port with no one behind it. */
+static uint16_t
+silent_port(void)
+{
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	socklen_t len = sizeof(sin);
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	uint16_t port;
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0 && bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sin, &len) == 0);
+	port = ntohs(sin.sin_port);
+	close(fd);
+	return port;
 }
 
 static void
@@ -83,6 +105,113 @@ probe_announce(struct mbt_dht *probe, uint16_t port, struct mbt_infohash *ih)
 	assert(mbt_dht_announce(probe, ih, 7777) > 0);
 	for (int i = 0; i < 50; i++)
 		mbt_ev_step(ev, 10);
+}
+
+struct hog {
+	int busy;
+};
+
+static void
+hog_done(int err, int n, void *arg)
+{
+	struct hog *h = arg;
+
+	(void)err; (void)n;
+	h->busy = 0;
+}
+
+/* A torrent of one small file, as the probe announces it, then in s. */
+static struct mbt_torrent *
+busy_torrent(struct mbt_session *s, struct mbt_dht *probe, uint16_t port, int i)
+{
+	struct mbt_metainfo *mi;
+	struct mbt_torrent *t;
+	unsigned char *enc;
+	char path[300];
+	size_t len;
+	FILE *fp;
+
+	snprintf(path, sizeof(path), "%s/busy%d", tmpdir, i);
+	fp = fopen(path, "wb");
+	assert(fp);
+	fprintf(fp, "busy %d", i);
+	fclose(fp);
+	assert(mbt_metainfo_new(&mi) == 0);
+	assert(mbt_metainfo_set_content(mi, path, 16384) == 0);
+	assert(mbt_metainfo_encode(mi, &enc, &len) == 0);
+	probe_announce(probe, port, mbt_metainfo_infohash(mi));
+	mbt_metainfo_free(mi);
+	assert(mbt_session_add_torrent_buf(s, enc, len, NULL, &t) == 0);
+	free(enc);
+	return t;
+}
+
+static int
+peers_known(struct mbt_torrent *t)
+{
+	struct mbt_peerdb *db = mbt_torrent_peerdb(t);
+
+	return mbt_peerdb_count(db, MBT_PEERDB_KNOWN) + mbt_peerdb_count(db, MBT_PEERDB_CONNECTING) +
+	       mbt_peerdb_count(db, MBT_PEERDB_FAILED) > 0;
+}
+
+/*
+ * Searches from the user fill the lookup slots while the torrents queue. Once
+ * they stop, the queue must go on: they end with no word to the session, and
+ * here no maintain pass comes to start it again.
+ */
+static void
+test_busy_slots(uint16_t silent, struct mbt_storage *st)
+{
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
+	    .default_storage = st, .dht = {.send_rate = 1000, .max_lookups = 2},
+	    .timers = {.maintain_interval = 3600}};
+	struct mbt_dht *probe, *node;
+	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000};
+	struct mbt_torrent *t[BUSY_TORRENTS];
+	struct mbt_session *s;
+	struct hog hogs[2] = {{0}, {0}};
+	uint8_t key[32] = {1};
+	time_t end;
+	int found = 0;
+
+	assert(mbt_dht_new(&node, &ncfg) == 0);
+	assert(mbt_dht_new(&probe, &ncfg) == 0);
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_enable_dht_local(s) == 0);
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", mbt_dht_port(node)) == 0);
+	/* A silent node keeps each search open for 2 seconds. */
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", silent) == 0);
+	for (int i = 0; i < 50; i++)
+		mbt_ev_step(ev, 10);
+	for (int i = 0; i < 2; i++)
+		if (mbt_dht_search_mutable(mbt_session_dht(s), key, NULL, 0, NULL, hog_done,
+		                           &hogs[i]) == 0)
+			hogs[i].busy = 1;
+	for (int i = 0; i < BUSY_TORRENTS; i++)
+		t[i] = busy_torrent(s, probe, mbt_dht_port(node), i);
+
+	end = time(NULL) + 4;
+	while (time(NULL) < end) {
+		for (int i = 0; i < 2; i++)
+			if (!hogs[i].busy &&
+			    mbt_dht_search_mutable(mbt_session_dht(s), key, NULL, 0, NULL,
+			                           hog_done, &hogs[i]) == 0)
+				hogs[i].busy = 1;
+		mbt_ev_step(ev, 10);
+	}
+	end = time(NULL) + WAIT_SEC;
+	while (found < BUSY_TORRENTS && time(NULL) < end) {
+		mbt_ev_step(ev, 10);
+		found = 0;
+		for (int i = 0; i < BUSY_TORRENTS; i++)
+			found += peers_known(t[i]);
+	}
+	assert(found == BUSY_TORRENTS);
+	mbt_session_free(s);
+	mbt_dht_free(probe);
+	mbt_dht_free(node);
 }
 
 /* Seeds at a low query rate must not hold back a download. */
@@ -181,6 +310,7 @@ main(void)
 
 	mbt_session_free(s);
 	test_download_first(probe, mbt_dht_port(node), st);
+	test_busy_slots(silent_port(), st);
 	mbt_storage_unref(st);
 	mbt_dht_free(probe);
 	mbt_dht_free(node);

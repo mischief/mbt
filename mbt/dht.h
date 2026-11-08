@@ -36,6 +36,7 @@ struct mbt_dht_config {
 	int max_items;              /* BEP 44 items stored, up to about 1.3 KB each; default 64 */
 	int peer_ttl;               /* seconds an announce lasts; default 7200 */
 	int send_rate;              /* queries per second; default 50 */
+	int max_lookups;            /* lookups at once, up to 256, about 13 KB each; default 8 */
 	mbt_dht_verify_cb verify;   /* NULL = the built-in ed25519 check */
 	void *verify_arg;
 };
@@ -145,7 +146,7 @@ typedef void (*mbt_dht_result_cb)(int err, int n, void *arg);
  * Ask the nodes closest to the target. found_cb gets each good item: an
  * immutable value that hashes to the target, or a mutable item with a good
  * signature and a higher seq than the one before. The last one is the newest.
- * -EBUSY when all lookup slots are in use. The callbacks must not free d.
+ * -EBUSY when all max_lookups slots are in use. The callbacks must not free d.
  */
 MBT_API int mbt_dht_search_immutable(struct mbt_dht *d, const uint8_t target[20],
                                      mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,
