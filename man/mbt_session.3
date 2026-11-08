@@ -435,7 +435,9 @@ Default 900.
 A download with fewer than 5 peers looks up peers on the DHT again this often.
 Default 10.
 .It Fa lsd_interval
-LSD announces of each torrent, in five packets.
+LSD announces of each torrent.
+The session sends one packet each fifth of it, at least 200 ms and at most
+60 s apart.
 Default 300.
 .It Fa tracker_interval
 The longest tracker interval to obey.

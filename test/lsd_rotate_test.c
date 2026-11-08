@@ -21,6 +21,8 @@
 
 #define N 200
 #define KEEP 10
+#define TICK 0.2                 /* the packet gap at lsd_interval 1 */
+#define ROUND_PACKETS 10         /* a turn for all N, at 26 or so a packet */
 
 static struct mbt_ev *ev;
 static struct mbt_lsd *lsd;
@@ -98,13 +100,23 @@ count_seen(int from, int to)
 	return c;
 }
 
+/* Step until the first n torrents have been seen, or secs pass. */
+static void
+run_until_seen(int n, double secs)
+{
+	double end = now() + secs;
+
+	while (count_seen(0, n) < n && now() < end)
+		mbt_ev_step(ev, 10);
+}
+
 static struct mbt_session *
 start(struct mbt_storage_memory *mem, struct mbt_infohash **ih)
 {
 	struct mbt_session *s;
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1,
 	    .default_storage = mbt_storage_memory_storage(mem),
-	    .timers = {.lsd_interval = 5}};
+	    .timers = {.lsd_interval = 1}};
 
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_dht(s);
@@ -170,28 +182,36 @@ main(void)
 	s = start(mem, ih);
 
 	/* A burst of adds shares one packet, not one packet per torrent. */
-	run(1.6);
+	for (double end = now() + 3; packets == 0 && now() < end;)
+		mbt_ev_step(ev, 10);
+	run(TICK / 2);
 	burst = packets;
 	assert(burst == 1);
 
 	/* Every new torrent gets a turn, 26 or so per packet. */
-	run(8.5);
+	run_until_seen(N, 10);
 	assert(count_seen(0, N) == N);
+	assert(packets <= ROUND_PACKETS);
 	/*
 	 * More torrents than five packets hold: the first ones are due again
 	 * before the last ones, so only the cursor gets every torrent a turn.
 	 */
 	memset(seen, 0, sizeof(seen));
-	run(9.0);
+	int before = packets;
+	run_until_seen(N, 10);
 	assert(count_seen(0, N) == N);
+	assert(packets - before <= ROUND_PACKETS);
 	assert(max_len <= MBT_LSD_MAX_PACKET);
-	assert(min_gap > 0.8);
+	assert(min_gap > 0.8 * TICK);
 
 	/* Shrink the list below the cursor, then all that stay get a turn. */
 	for (int i = KEEP; i < N; i++)
 		assert(mbt_session_remove_torrent(s, ih[i]) == 0);
+	/* A packet from before the removal can still be on its way. */
+	run(TICK / 2);
 	memset(seen, 0, sizeof(seen));
-	run(6.0);
+	run_until_seen(KEEP, 5);
+	run(4 * TICK);
 	assert(count_seen(0, KEEP) == KEEP);
 	assert(count_seen(KEEP, N) == 0);
 

@@ -357,13 +357,21 @@ session_now_usec(void)
 	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL + 1;
 }
 
-/* Seconds between LSD packets: five per interval, and BEP 14 allows one per minute. */
-static int
+/*
+ * Time between LSD packets, in usec: five per interval, at most the one a
+ * minute of BEP 14. Below lsd_interval 5, only for tests, it goes to 200 ms.
+ */
+#define LSD_TICK_MIN_US 200000ULL
+#define LSD_TICK_MAX_US 60000000ULL
+
+static uint64_t
 session_lsd_tick(const struct mbt_session *s)
 {
-	int tick = s->timers.lsd_interval / 5;
+	uint64_t tick = (uint64_t)s->timers.lsd_interval * 1000000ULL / 5;
 
-	return tick < 1 ? 1 : tick > 60 ? 60 : tick;
+	if (tick < LSD_TICK_MIN_US)
+		return LSD_TICK_MIN_US;
+	return tick > LSD_TICK_MAX_US ? LSD_TICK_MAX_US : tick;
 }
 
 #define LSD_BATCH 32
@@ -436,15 +444,15 @@ session_lsd_announce_cb(struct mbt_ev_timer *timer, void *v)
 	              sent, count, s->listen_port);
 
 reschedule:
-	mbt_ev_timer_mod(timer, (uint64_t)session_lsd_tick(s) * 1000000ULL);
+	mbt_ev_timer_mod(timer, session_lsd_tick(s));
 }
 
 /* A new torrent: send soon if the rate allows, so a burst of adds shares a packet. */
 static void
 session_lsd_wake(struct mbt_session *s)
 {
-	uint64_t tick = (uint64_t)session_lsd_tick(s) * 1000000ULL;
-	uint64_t now = session_now_usec(), wait = 1000000ULL;
+	uint64_t tick = session_lsd_tick(s);
+	uint64_t now = session_now_usec(), wait = tick < 1000000ULL ? tick : 1000000ULL;
 
 	if (!s->lsd_announce_timer || s->lsd_soon)
 		return;
