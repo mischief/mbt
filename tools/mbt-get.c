@@ -34,6 +34,8 @@ static int no_progress;
 static uint64_t rate_slots[RATE_SLOTS];
 static int rate_idx;
 static uint64_t rate_last_sec;
+static uint64_t start_ms;   /* a short fetch fills less than the window */
+static uint64_t got_bytes;
 
 static uint64_t
 now_ms(void)
@@ -44,21 +46,25 @@ now_ms(void)
 }
 
 static float
-rate_kbps(void)
+rate_kbps(uint64_t now)
 {
-	uint64_t total = 0;
+	uint64_t total = 0, span = now - start_ms;
+
 	for (int i = 0; i < RATE_SLOTS; i++)
 		total += rate_slots[i];
-	return (float)total / RATE_SLOTS / 1024.0f; /* KB/s */
+	if (span > RATE_SLOTS * 1000)
+		span = RATE_SLOTS * 1000;
+	if (span < 100)
+		span = 100;
+	return (float)total * 1000.0f / (float)span / 1024.0f; /* KB/s */
 }
 
 static void
 on_piece(struct mbt_torrent *t, uint32_t piece, void *arg)
 {
 	(void)arg;
-	(void)piece;
 
-	uint32_t plen = mbt_torrent_piece_length(t);
+	uint64_t plen = mbt_torrent_piece_size(t, piece);
 	uint64_t now = now_ms();
 	uint64_t sec = now / 1000;
 
@@ -70,8 +76,8 @@ on_piece(struct mbt_torrent *t, uint32_t piece, void *arg)
 	}
 	if (!rate_last_sec)
 		rate_last_sec = sec;
-
 	rate_slots[rate_idx] += plen;
+	got_bytes += plen;
 
 	if (!no_progress)
 		fprintf(stderr, "\r%.1f%% [%u/%u pieces, %d peers] %.0f KB/s   ",
@@ -79,7 +85,7 @@ on_piece(struct mbt_torrent *t, uint32_t piece, void *arg)
 		        mbt_torrent_have_count(t),
 		        mbt_torrent_piece_count(t),
 		        mbt_torrent_peer_count(t),
-		        rate_kbps());
+		        rate_kbps(now));
 }
 
 static void
@@ -110,7 +116,11 @@ static void
 on_complete(struct mbt_torrent *t, void *arg)
 {
 	(void)arg;
-	fprintf(stderr, "\ndownload complete: %s\n", mbt_torrent_name(t));
+	double secs = (double)(now_ms() - start_ms) / 1000.0;
+
+	fprintf(stderr, "\ndownload complete: %s, %llu KB in %.2f s, %.0f KB/s\n",
+	        mbt_torrent_name(t), (unsigned long long)(got_bytes / 1024), secs,
+	        secs > 0 ? (double)got_bytes / 1024.0 / secs : 0.0);
 	if (!seed_mode)
 		mbt_session_stop(session);
 	else
@@ -262,6 +272,7 @@ main(int argc, char *argv[])
 		usage(argv[-optind]);
 
 	signal(SIGPIPE, SIG_IGN);
+	start_ms = now_ms();
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 
