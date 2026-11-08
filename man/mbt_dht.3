@@ -17,6 +17,7 @@
 .Nm mbt_dht_mutable_target ,
 .Nm mbt_dht_port ,
 .Nm mbt_dht_max_lookups ,
+.Nm mbt_dht_lookup_count ,
 .Nm mbt_dht_export ,
 .Nm mbt_dht_import ,
 .Nm mbt_dht_get_immutable ,
@@ -47,6 +48,8 @@
 .Fn mbt_dht_port "struct mbt_dht *d"
 .Ft int
 .Fn mbt_dht_max_lookups "struct mbt_dht *d"
+.Ft int
+.Fn mbt_dht_lookup_count "struct mbt_dht *d"
 .Ft int
 .Fn mbt_dht_export "struct mbt_dht *d" "uint8_t **out" "size_t *out_len"
 .Ft int
@@ -103,6 +106,8 @@ each.
 Each get_peers, search and publish takes one.
 .Fn mbt_dht_max_lookups
 returns that limit.
+.Fn mbt_dht_lookup_count
+returns how many run now.
 .Fa node_timeout_ms
 sets how long a lookup waits for a node before it counts the node as silent,
 by default 2000.

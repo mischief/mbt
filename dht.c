@@ -2500,6 +2500,16 @@ mbt_dht_max_lookups(struct mbt_dht *d)
 	return d->lookup_max;
 }
 
+int
+mbt_dht_lookup_count(struct mbt_dht *d)
+{
+	int n = 0;
+
+	for (int i = 0; i < d->lookup_max; i++)
+		n += d->lookups[i].active != 0;
+	return n;
+}
+
 /* --- Saved state --- */
 
 static int

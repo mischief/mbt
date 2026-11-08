@@ -67,6 +67,7 @@ removed torrent.
     3/4 of `dht_max_lookups`). The rest stay free for `s:dht()` calls.
   - `dht_node_timeout_ms`: how long a lookup waits for a node before it counts
     it as silent (default 2000).
+  - `dht_wait_ms`: `wait_ms` of the `s:dht()` handle (default 0).
   - `dht_state`: a string from `d:export()`, for the session's DHT node.
   - `dht_torrents`: `false` to run no DHT lookup or announce for the
     torrents, unless an add sets `dht = true` (default `true`).
@@ -97,6 +98,8 @@ removed torrent.
 - `mbt.spawn(fn, ...)` starts `fn` in its own coroutine. Its errors are
   printed.
 - `mbt.sleep(ms)` waits inside a coroutine.
+- `mbt.errno` maps errno names to the numbers that calls return as their
+  third value: `mbt.errno.EBUSY`, `ETIMEDOUT`, `ECANCELED`, `ENOENT` and more.
 - `mbt.wait_fd(fd, mode [, ms])` waits inside a coroutine until `fd` is ready,
   so a program can serve its own descriptors without polling. `mode` is
   `"r"`, `"w"` or `"rw"`. It returns the ready mode, or `nil`, `"timeout"`
@@ -237,12 +240,14 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 ## DHT
 
 `mbt.dht{port = 0, id = hex, verify = fn, peer_ttl = 7200, max_stored = 64,
-max_items = 64, send_rate = 50, max_lookups = 8, node_timeout_ms = 2000, state = s}` makes a DHT node on
+max_items = 64, send_rate = 50, max_lookups = 8, node_timeout_ms = 2000, wait_ms = 0,
+state = s}` makes a DHT node on
 its own, with no session. `port` 0 binds a free port. `id` is 40 hex digits,
 and the default comes from the machine and port. `state` is a string from
 `d:export()`: the node takes its id, unless `id` is set, and its nodes. `max_lookups` is how many lookups run at
 once, up to 256: each get_peers, search and publish takes one. `node_timeout_ms` is how long a lookup waits for a node
-before it counts it as silent. `verify` is `function(k, sig, payload)` for
+before it counts it as silent. `wait_ms` is how long a call waits for a free
+lookup slot; see below. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
 the node checks the ed25519 signature itself.
@@ -254,8 +259,8 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 - `d:nodes()` returns the routing table: a list of tables with `id`, `addr`
   and `port`.
 - `d:get_peers(infohash)` waits inside a coroutine until the lookup ends, and
-  returns a list of tables with `addr` and `port`. It fails with `EBUSY` when
-  all `max_lookups` slots are in use.
+  returns a list of tables with `addr` and `port`. It takes a lookup slot, as
+  below.
 - `d:announce(infohash, port)` announces to the nodes that gave a token in the
   last get_peers for this infohash, and returns how many.
 - `d:id()` returns our node id in hex.
@@ -284,7 +289,9 @@ tokens and signatures. These calls use the local store:
 - `d:get(target)` returns a table with `v`, and `k` and `seq` if mutable.
 
 These calls use the network. Each waits inside a coroutine, and takes one of
-the `max_lookups` slots, or fails with `EBUSY`:
+the `max_lookups` slots. When all are in use, a call waits for one up to
+`wait_ms`, first in, first out, then fails with `EBUSY`. With `wait_ms` 0 it
+fails at once. `d:close()` ends a wait with `nil, "dht closed"`. The calls:
 
 - `d:search(target)` returns `{v = value, raw = bytes}` for the immutable item
   with this target in hex, or `nil, "not found"`. `raw` is the bencoded value.

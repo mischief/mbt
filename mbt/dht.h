@@ -87,6 +87,7 @@ MBT_API uint16_t mbt_dht_port(struct mbt_dht *d);
 
 /* Lookups at once: the max_lookups config, or the default. */
 MBT_API int mbt_dht_max_lookups(struct mbt_dht *d);
+MBT_API int mbt_dht_lookup_count(struct mbt_dht *d); /* lookups running now */
 
 /*
  * Save the routing table: our id and the nodes that answered us, bencoded.

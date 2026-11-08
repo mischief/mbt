@@ -370,13 +370,16 @@ test_node_timeout(uint16_t silent)
 	cfg.node_timeout_ms = NODE_TIMEOUT_MS;
 	assert(mbt_dht_new(&d, &cfg) == 0);
 	assert(mbt_dht_bootstrap(d, "127.0.0.1", silent) == 0);
+	assert(mbt_dht_lookup_count(d) == 0);
 	assert(mbt_dht_search_mutable(d, key, NULL, 0, NULL, hog_done, &h) == 0);
+	assert(mbt_dht_lookup_count(d) == 1);
 	while (h.busy && steps < 500) {
 		mbt_ev_step(ev, 10);
 		steps++;
 	}
 	/* The default of 2 s takes 200 steps or more. */
 	assert(!h.busy && steps < 100);
+	assert(mbt_dht_lookup_count(d) == 0);
 	mbt_dht_free(d);
 }
 

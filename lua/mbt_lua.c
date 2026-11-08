@@ -321,6 +321,7 @@ struct lsession {
 	char *dir;
 	TAILQ_HEAD(, lwaiter) waiters;
 	struct ldht *dht;            /* the s:dht() handle, in UV_DHT */
+	lua_Integer dht_wait_ms;     /* wait_ms of that handle */
 };
 
 struct ltorrent {
@@ -419,10 +420,15 @@ struct ldht {
 	struct mbt_dht *d;
 	struct lsession *ls;
 	TAILQ_HEAD(, llookup) pending;
+	TAILQ_HEAD(, lslot) slots;    /* calls that wait for a lookup slot */
+	struct mbt_ev_timer *slot_timer;
+	int slot_ref;                /* holds this handle while slots wait */
+	lua_Integer wait_ms;         /* how long a call waits for a slot */
 	bool in_verify;  /* the verify function runs, under libmbt */
 };
 
 static void dht_pending_end(struct ldht *ld, bool resume, const char *err);
+static void slots_end(struct ldht *ld, bool resume);
 
 /* Push a parsed bencode value. Dict keys and strings stay binary safe. */
 static void
@@ -1016,6 +1022,7 @@ l_session(lua_State *L)
 	memset(ls, 0, sizeof(*ls));
 	ls->c = c;
 	TAILQ_INIT(&ls->waiters);
+	ls->dht_wait_ms = opt_int(L, 1, "dht_wait_ms", 0);
 	luaL_setmetatable(L, SESSION_META);
 	lua_getfield(L, 1, "on_complete");
 	lua_setiuservalue(L, -2, UV_ON_COMPLETE);
@@ -2144,6 +2151,7 @@ dht_pending_end(struct ldht *ld, bool resume, const char *err)
 {
 	struct llookup *l;
 
+	slots_end(ld, resume);
 	while ((l = TAILQ_FIRST(&ld->pending)) != NULL) {
 		if (resume) {
 			l->err = err;
@@ -2171,7 +2179,14 @@ dht_close(struct ldht *ld, bool resume)
 static int
 l_dht_gc(lua_State *L)
 {
-	dht_close(luaL_checkudata(L, 1, DHT_META), false);
+	struct ldht *ld = luaL_checkudata(L, 1, DHT_META);
+
+	dht_close(ld, false);
+	slots_end(ld, false);
+	if (ld->slot_timer != NULL) {
+		mbt_ev_timer_free(ld->slot_timer);
+		ld->slot_timer = NULL;
+	}
 	return 0;
 }
 
@@ -2207,6 +2222,9 @@ l_session_dht(lua_State *L)
 	ld->c = ls->c;
 	ld->ls = ls;
 	TAILQ_INIT(&ld->pending);
+	TAILQ_INIT(&ld->slots);
+	ld->slot_ref = LUA_NOREF;
+	ld->wait_ms = ls->dht_wait_ms;
 	luaL_setmetatable(L, DHT_META);
 	/* Each holds the other, so the session lives as long as the handle. */
 	lua_pushvalue(L, 1);
@@ -2293,6 +2311,9 @@ l_dht(lua_State *L)
 	memset(ld, 0, sizeof(*ld));
 	ld->c = c;
 	TAILQ_INIT(&ld->pending);
+	TAILQ_INIT(&ld->slots);
+	ld->slot_ref = LUA_NOREF;
+	ld->wait_ms = lua_istable(L, 1) ? opt_int(L, 1, "wait_ms", 0) : 0;
 	luaL_setmetatable(L, DHT_META);
 	if (has_verify) {
 		cfg.verify = dht_verify_cb;
@@ -2407,6 +2428,180 @@ lookup_done_cb(void *arg)
 	lookup_queue(arg);
 }
 
+/*
+ * Slot waits. A DHT call that finds each lookup slot in use waits here, first
+ * in, first out, for up to wait_ms. Then it runs again from its arguments.
+ */
+#define SLOT_TICK_US (50 * 1000ULL)
+
+struct lslot {
+	TAILQ_ENTRY(lslot) entries;
+	struct wait w;
+};
+
+static uint64_t
+mono_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+/* The node of ld, or NULL once it or its session is closed. */
+static struct mbt_dht *
+ldht_node(struct ldht *ld)
+{
+	if (ld->ls != NULL)
+		return ld->ls->s != NULL ? mbt_session_dht(ld->ls->s) : NULL;
+	return ld->d;
+}
+
+static void
+slot_unhold(struct ldht *ld)
+{
+	if (TAILQ_EMPTY(&ld->slots) && ld->slot_ref != LUA_NOREF) {
+		luaL_unref(ld->c->L, LUA_REGISTRYINDEX, ld->slot_ref);
+		ld->slot_ref = LUA_NOREF;
+	}
+}
+
+/*
+ * Resume each waiting call that can go on: true when a slot is free, false
+ * when its time ran out, a message when the node closed. A call that gets
+ * EBUSY again goes back to the head.
+ */
+static void
+slot_tick(struct mbt_ev_timer *timer, void *arg)
+{
+	struct ldht *ld = arg;  /* slot_ref holds it while the loop resumes calls */
+	struct lslot *sl;
+
+	(void)timer;
+	for (int pass = 0; (sl = TAILQ_FIRST(&ld->slots)) != NULL && pass < 256; pass++) {
+		struct mbt_dht *d = ldht_node(ld);
+		lua_State *co = sl->w.co;
+		uint64_t deadline = (uint64_t)lua_tointeger(co, -1);
+
+		if (d == NULL)
+			lua_pushstring(co, "dht closed");
+		else if (mbt_dht_lookup_count(d) < mbt_dht_max_lookups(d))
+			lua_pushboolean(co, 1);
+		else if (mono_ms() >= deadline)
+			lua_pushboolean(co, 0);
+		else
+			break;
+		TAILQ_REMOVE(&ld->slots, sl, entries);
+		wait_end(&sl->w, 1);
+		free(sl);
+	}
+	if (!TAILQ_EMPTY(&ld->slots))
+		mbt_ev_timer_mod(ld->slot_timer, SLOT_TICK_US);
+	slot_unhold(ld);
+}
+
+static int slot_k(lua_State *L, int status, lua_KContext ctx);
+
+/* Park the call fn, with its nargs arguments, until slot_tick resumes it. */
+static int
+slot_park(lua_State *L, struct ldht *ld, lua_CFunction fn, int nargs, uint64_t deadline,
+    bool head)
+{
+	struct lslot *sl = calloc(1, sizeof(*sl));
+	int rv = 0;
+
+	if (sl == NULL)
+		return luaL_error(L, "mbt: out of memory");
+	if (wait_begin(ld->c, L, &sl->w) < 0) {
+		free(sl);
+		return fail(L, -EBUSY);
+	}
+	if (ld->slot_timer == NULL)
+		rv = mbt_ev_timer_new(ld->c->ev, &ld->slot_timer, SLOT_TICK_US, slot_tick, ld);
+	else if (TAILQ_EMPTY(&ld->slots))
+		rv = mbt_ev_timer_mod(ld->slot_timer, SLOT_TICK_US);
+	if (rv < 0) {
+		luaL_unref(ld->c->L, LUA_REGISTRYINDEX, sl->w.ref);
+		free(sl);
+		return fail(L, rv);
+	}
+	if (head)
+		TAILQ_INSERT_HEAD(&ld->slots, sl, entries);
+	else
+		TAILQ_INSERT_TAIL(&ld->slots, sl, entries);
+	if (ld->slot_ref == LUA_NOREF) {
+		lua_pushvalue(L, 1);
+		ld->slot_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+	}
+	lua_pushcfunction(L, fn);
+	lua_pushinteger(L, (lua_Integer)deadline);
+	return lua_yieldk(L, 0, nargs, slot_k);
+}
+
+/* fn returned nil, a message and EBUSY: the three values on the top. */
+static bool
+slot_busy(lua_State *L, int n)
+{
+	return n == 3 && lua_isinteger(L, -1) && lua_tointeger(L, -1) == EBUSY;
+}
+
+static int
+slot_k(lua_State *L, int status, lua_KContext ctx)
+{
+	int nargs = (int)ctx, n;
+	lua_CFunction fn = lua_tocfunction(L, nargs + 1);
+	uint64_t deadline = (uint64_t)lua_tointeger(L, nargs + 2);
+
+	(void)status;
+	if (lua_type(L, -1) == LUA_TSTRING) {
+		lua_pushnil(L);
+		lua_insert(L, -2);
+		return 2;
+	}
+	if (!lua_toboolean(L, -1)) {
+		lua_settop(L, nargs);
+		return fail(L, -EBUSY);
+	}
+	lua_settop(L, nargs);
+	n = fn(L);
+	if (slot_busy(L, n) && mono_ms() < deadline) {
+		lua_settop(L, nargs);
+		return slot_park(L, check_dht(L, 1), fn, nargs, deadline, true);
+	}
+	return n;
+}
+
+/* Run fn. On EBUSY, and with wait_ms set, wait for a slot and run it again. */
+static int
+slot_call(lua_State *L, lua_CFunction fn)
+{
+	struct ldht *ld = check_dht(L, 1);
+	int nargs = lua_gettop(L), n = fn(L);
+
+	if (!slot_busy(L, n) || ld->wait_ms <= 0)
+		return n;
+	lua_settop(L, nargs);
+	return slot_park(L, ld, fn, nargs, mono_ms() + (uint64_t)ld->wait_ms, false);
+}
+
+/* At close: with resume, the waiting calls get "dht closed"; else they go. */
+static void
+slots_end(struct ldht *ld, bool resume)
+{
+	struct lslot *sl;
+
+	if (resume && !TAILQ_EMPTY(&ld->slots)) {
+		mbt_ev_timer_mod(ld->slot_timer, 0);
+		return;
+	}
+	while ((sl = TAILQ_FIRST(&ld->slots)) != NULL) {
+		TAILQ_REMOVE(&ld->slots, sl, entries);
+		luaL_unref(ld->c->L, LUA_REGISTRYINDEX, sl->w.ref);
+		free(sl);
+	}
+	slot_unhold(ld);
+}
+
 /* d:get_peers(infohash): park until the lookup ends, return a list of peers. */
 static int
 l_dht_get_peers(lua_State *L)
@@ -2439,6 +2634,31 @@ l_dht_get_peers(lua_State *L)
 		return fail(L, rv);
 	}
 	return lua_yieldk(L, 0, lua_gettop(L), wait_k);
+}
+
+/* mbt.errno: the errno values that calls return, by name. */
+static void
+push_errno(lua_State *L)
+{
+	static const struct {
+		const char *name;
+		int value;
+	} names[] = {
+	    {"EACCES", EACCES}, {"EADDRINUSE", EADDRINUSE}, {"EAGAIN", EAGAIN},
+	    {"EBADMSG", EBADMSG}, {"EBUSY", EBUSY}, {"ECANCELED", ECANCELED},
+	    {"ECONNREFUSED", ECONNREFUSED}, {"ECONNRESET", ECONNRESET},
+	    {"EEXIST", EEXIST}, {"EFBIG", EFBIG}, {"EHOSTUNREACH", EHOSTUNREACH},
+	    {"EINVAL", EINVAL}, {"EIO", EIO}, {"EMSGSIZE", EMSGSIZE},
+	    {"ENETUNREACH", ENETUNREACH}, {"ENOBUFS", ENOBUFS}, {"ENOENT", ENOENT},
+	    {"ENOMEM", ENOMEM}, {"ENOSPC", ENOSPC}, {"ENOTSUP", ENOTSUP},
+	    {"EPERM", EPERM}, {"EPROTO", EPROTO}, {"ETIMEDOUT", ETIMEDOUT},
+	};
+
+	lua_createtable(L, 0, (int)(sizeof(names) / sizeof(names[0])));
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		lua_pushinteger(L, names[i].value);
+		lua_setfield(L, -2, names[i].name);
+	}
 }
 
 /* mbt.empty_list: a table with no [1] encodes as a dict, so a list needs this. */
@@ -3756,12 +3976,21 @@ static const luaL_Reg torrent_methods[] = {
     {NULL, NULL},
 };
 
+/* The lookup calls, with a wait for a free slot. */
+#define SLOT_WAITING(fn) \
+static int fn##_w(lua_State *L) { return slot_call(L, fn); }
+SLOT_WAITING(l_dht_get_peers)
+SLOT_WAITING(l_dht_search)
+SLOT_WAITING(l_dht_search_mutable)
+SLOT_WAITING(l_dht_publish)
+SLOT_WAITING(l_dht_publish_mutable)
+
 static const luaL_Reg dht_methods[] = {
     {"port", l_dht_port},
     {"node_count", l_dht_node_count},
     {"nodes", l_dht_nodes},
     {"bootstrap", l_dht_bootstrap},
-    {"get_peers", l_dht_get_peers},
+    {"get_peers", l_dht_get_peers_w},
     {"announce", l_dht_announce},
     {"query", l_dht_query},
     {"send_raw", l_dht_send_raw},
@@ -3771,10 +4000,10 @@ static const luaL_Reg dht_methods[] = {
     {"put", l_dht_put},
     {"put_mutable", l_dht_put_mutable},
     {"get", l_dht_get},
-    {"search", l_dht_search},
-    {"search_mutable", l_dht_search_mutable},
-    {"publish", l_dht_publish},
-    {"publish_mutable", l_dht_publish_mutable},
+    {"search", l_dht_search_w},
+    {"search_mutable", l_dht_search_mutable_w},
+    {"publish", l_dht_publish_w},
+    {"publish_mutable", l_dht_publish_mutable_w},
     {"close", l_dht_close},
     {NULL, NULL},
 };
@@ -3953,6 +4182,8 @@ luaopen_mbt(lua_State *L)
 	lua_setfield(L, -2, "storage");
 	lua_pushlightuserdata(L, (void *)&empty_list_key);
 	lua_setfield(L, -2, "empty_list");
+	push_errno(L);
+	lua_setfield(L, -2, "errno");
 	lua_pushstring(L, mbt_version());
 	lua_setfield(L, -2, "version");
 	return 1;
