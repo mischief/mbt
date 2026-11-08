@@ -23,6 +23,7 @@
 .Nm mbt_dht_put_mutable ,
 .Nm mbt_dht_search_immutable ,
 .Nm mbt_dht_search_mutable ,
+.Nm mbt_dht_search_mutable_newer ,
 .Nm mbt_dht_publish_immutable ,
 .Nm mbt_dht_publish_mutable
 .Nd Distributed Hash Table (DHT) implementation for BitTorrent.
@@ -62,6 +63,8 @@
 .Fn mbt_dht_search_immutable "struct mbt_dht *d" "const uint8_t target[20]" "mbt_dht_found_cb found_cb" "mbt_dht_result_cb done_cb" "void *arg"
 .Ft int
 .Fn mbt_dht_search_mutable "struct mbt_dht *d" "const uint8_t k[32]" "const char *salt" "size_t salt_len" "mbt_dht_found_cb found_cb" "mbt_dht_result_cb done_cb" "void *arg"
+.Ft int
+.Fn mbt_dht_search_mutable_newer "struct mbt_dht *d" "const uint8_t k[32]" "const char *salt" "size_t salt_len" "int64_t seq" "mbt_dht_found_cb found_cb" "mbt_dht_result_cb done_cb" "void *arg"
 .Ft int
 .Fn mbt_dht_publish_immutable "struct mbt_dht *d" "const void *v" "size_t vlen" "mbt_dht_result_cb done_cb" "void *arg"
 .Ft int
@@ -196,6 +199,21 @@ and
 .Fa found_cb
 gets each item with a good signature and a higher sequence number than
 the one before, so the last one is the newest.
+After the first item, each get carries its sequence number.
+.It Fn mbt_dht_search_mutable_newer
+Does the same, but takes only items with a sequence number above
+.Fa seq .
+Each get carries
+.Fa seq ,
+so a node with no newer item sends its sequence number and no value.
+Use it to poll a BEP 46 feed: pass the sequence number of the last item.
+When nothing is newer,
+.Fa n
+is 0.
+A
+.Fa seq
+below 0 fails with
+.Er EINVAL .
 .It Fn mbt_dht_publish_immutable
 Stores the bencoded value here, then puts it on the closest nodes that gave
 a token.
@@ -230,6 +248,11 @@ and
 for a mutable item, or NULL, NULL and \-1.
 These pointers are valid only during
 .Fa found_cb .
+.Pp
+BEP 50 publish and subscribe is a draft, and no common client has it.
+Poll a feed with
+.Fn mbt_dht_search_mutable_newer
+in its place.
 .Sh SEE ALSO
 .Xr mbt 3 ,
 .Xr mbt_ed25519 3

@@ -158,6 +158,15 @@ MBT_API int mbt_dht_search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PU
                                    const char *salt, size_t salt_len,
                                    mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,
                                    void *arg);
+/*
+ * The same, for an item above seq, such as the last one this caller has. A node
+ * with no newer item sends its seq and no value, so a poll costs little.
+ * -EINVAL if seq is below 0.
+ */
+MBT_API int mbt_dht_search_mutable_newer(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                                         const char *salt, size_t salt_len, int64_t seq,
+                                         mbt_dht_found_cb found_cb,
+                                         mbt_dht_result_cb done_cb, void *arg);
 
 /*
  * Store the item here, then put it on the K closest nodes that gave a token.

@@ -275,6 +275,10 @@ the `max_lookups` slots, or fails with `EBUSY`:
   signature: `v`, `raw`, `k`, `seq`, `sig` and `salt`. The signature covers
   `raw`. Check it again with `mbt.ed25519_verify` if you do not trust this
   node.
+- `d:search_mutable{k = ..., salt = ..., seq = n}` returns only an item with a
+  seq above `n`, or `nil, "not found"`. Each get carries `n`, so a node with no
+  newer item sends no value. Poll a BEP 46 feed this way, with the seq of the
+  last item.
 - `d:publish(value)` stores an immutable item, puts it on the closest nodes,
   and returns how many took it and the target in hex.
 - `d:publish_mutable{k = ..., sig = ..., seq = ..., v = ..., salt = ...}` does

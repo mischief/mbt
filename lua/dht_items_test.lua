@@ -54,6 +54,16 @@ local function check()
 		assert(it.k == pk and it.sig == sig and it.salt == salt)
 		assert(mbt.ed25519_verify(it.k, it.sig, payload(salt, it.seq, it.raw)))
 
+		-- With seq, only a newer item comes back.
+		local old, why_old = nodes[4]:search_mutable{k = pk, salt = salt, seq = 1}
+		assert(old == nil and why_old == "not found")
+		assert(assert(nodes[4]:search_mutable{k = pk, salt = salt, seq = 0}).seq == 1)
+		-- A bad argument raises, and leaves no wait behind.
+		raises(function() d:search_mutable{k = pk, seq = -1} end, "seq must be")
+		raises(function() d:search_mutable{k = "short"} end, "k must be")
+		raises(function() d:publish_mutable{k = "short", sig = sig, seq = 1, raw = raw} end,
+		    "k must be")
+
 		-- A node with no key puts the item again, as a seeder does each hour.
 		assert(assert(nodes[2]:publish_mutable(it)) >= 1)
 		local bad = {k = pk, sig = string.rep("x", 64), seq = 2, raw = raw, salt = salt}

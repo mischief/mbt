@@ -153,6 +153,7 @@ struct dht_put {
 	uint8_t k[MBT_DHT_PUBKEY_LEN];
 	uint8_t sig[MBT_DHT_SIG_LEN];
 	int64_t seq;
+	int newer;           /* a search: only items above seq */
 	char salt[64];
 	size_t salt_len;
 	uint8_t v[MBT_DHT_MAX_VALUE];
@@ -769,15 +770,20 @@ dht_send_get_peers(struct mbt_dht *d, const struct sockaddr_storage *addr, const
 	return query_send(d, &w, addr, "get_peers", txn);
 }
 
+/* With seq 0 or more, a node that has no newer item sends no v. */
 static int
 dht_send_get(struct mbt_dht *d, const struct sockaddr_storage *addr, const uint8_t *target,
-             uint8_t txn[TXN_LEN])
+             int64_t seq, uint8_t txn[TXN_LEN])
 {
 	uint8_t buf[DHT_MSG_MAX];
 	struct mbt_bew w;
 
 	make_txn(d, txn);
 	query_begin(&w, buf, sizeof(buf), d);
+	if (seq >= 0) {
+		mbt_bew_key(&w, "seq");
+		mbt_bew_int(&w, seq);
+	}
 	mbt_bew_key(&w, "target");
 	mbt_bew_str(&w, target, 20);
 	return query_send(d, &w, addr, "get", txn);
@@ -979,6 +985,15 @@ lookup_put_check(struct dht_lookup *lk)
 	lookup_finish(lk, 0);
 }
 
+/* The seq a get can send: the newest item found, or the floor of a newer search. */
+static int64_t
+lookup_known_seq(const struct dht_lookup *lk)
+{
+	if (lk->kind != LOOKUP_GET || !lk->item || !lk->item->mutable)
+		return -1;
+	return lk->found > 0 || lk->item->newer ? lk->item->seq : -1;
+}
+
 /* A lookup ends when the K closest live nodes have all answered. */
 static void
 lookup_advance(struct mbt_dht *d, struct dht_lookup *lk)
@@ -1011,7 +1026,7 @@ lookup_advance(struct mbt_dht *d, struct dht_lookup *lk)
 		if (lk->kind == LOOKUP_PEERS)
 			dht_send_get_peers(d, &ln->addr, lk->target, ln->txn);
 		else
-			dht_send_get(d, &ln->addr, lk->target, ln->txn);
+			dht_send_get(d, &ln->addr, lk->target, lookup_known_seq(lk), ln->txn);
 		{ char _b[64]; mbt_log_debug(MBT_LOG_DHT, "%s sent to %s",
 		              lk->kind == LOOKUP_PEERS ? "get_peers" : "get",
 		              sa_str(&ln->addr, _b, sizeof(_b))); }
@@ -1170,7 +1185,7 @@ lookup_item_reply(struct mbt_dht *d, struct dht_lookup *lk, const uint8_t *buf,
 		    !sig || sig->type != BE_STRING || sig->string.len != MBT_DHT_SIG_LEN ||
 		    !seq || seq->type != BE_INTEGER)
 			return;
-		if (lk->found > 0 && seq->integer <= want->seq)
+		if ((lk->found > 0 || want->newer) && seq->integer <= want->seq)
 			return;
 		if (dht_check_sig(d, want->k, sig->string.buf, seq->integer, want->salt,
 		    want->salt_len, it.v, it.vlen) < 0)
@@ -2126,13 +2141,12 @@ mbt_dht_search_immutable(struct mbt_dht *d, const uint8_t target[20],
 	return item_lookup(d, target, LOOKUP_GET, NULL, found_cb, done_cb, arg);
 }
 
-int
-mbt_dht_search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
-                       const char *salt, size_t salt_len,
-                       mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb, void *arg)
+/* seq -1 takes any item. */
+static int
+search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN], const char *salt,
+               size_t salt_len, int64_t seq, mbt_dht_found_cb found_cb,
+               mbt_dht_result_cb done_cb, void *arg)
 {
-	ASSERT_RETURN(d, -EINVAL);
-	ASSERT_RETURN(k, -EINVAL);
 	struct dht_put *want;
 	uint8_t target[20];
 
@@ -2141,12 +2155,37 @@ mbt_dht_search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
 	if ((want = calloc(1, sizeof(*want))) == NULL)
 		return -ENOMEM;
 	want->mutable = 1;
+	want->newer = seq >= 0;
+	want->seq = seq;
 	memcpy(want->k, k, MBT_DHT_PUBKEY_LEN);
 	if (salt_len > 0)
 		memcpy(want->salt, salt, salt_len);
 	want->salt_len = salt_len;
 	mbt_dht_mutable_target(k, salt, salt_len, target);
 	return item_lookup(d, target, LOOKUP_GET, want, found_cb, done_cb, arg);
+}
+
+int
+mbt_dht_search_mutable(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                       const char *salt, size_t salt_len,
+                       mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb, void *arg)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(k, -EINVAL);
+	return search_mutable(d, k, salt, salt_len, -1, found_cb, done_cb, arg);
+}
+
+int
+mbt_dht_search_mutable_newer(struct mbt_dht *d, const uint8_t k[MBT_DHT_PUBKEY_LEN],
+                             const char *salt, size_t salt_len, int64_t seq,
+                             mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,
+                             void *arg)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(k, -EINVAL);
+	if (seq < 0)
+		return -EINVAL;
+	return search_mutable(d, k, salt, salt_len, seq, found_cb, done_cb, arg);
 }
 
 int

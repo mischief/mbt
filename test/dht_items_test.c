@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: ISC
 /* BEP 44 items go out to other nodes and come back from a search. */
+#include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include "mbt/dht.h"
 #include "mbt/ed25519.h"
@@ -13,6 +17,7 @@
 #define NODES 6
 #define WAIT_STEPS 2000          /* 20 seconds at 10 ms */
 #define DHT_LOOKUPS 12           /* above the default of 8 */
+#define STALE_ID "ssssssssssssssssssss"
 
 static struct mbt_ev *ev;
 static struct mbt_dht *node[NODES];
@@ -97,6 +102,99 @@ publish(int at, const uint8_t seed[32], const uint8_t k[32], int64_t seq, const 
 	assert(r.err == 0 && r.n >= 1);
 }
 
+/* Whether a search sends seq in its get. seq -1 is a plain search. */
+static int
+get_has_seq(const uint8_t k[32], int64_t seq)
+{
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	socklen_t slen = sizeof(sin);
+	struct mbt_dht_config cfg = {.ev = ev};
+	struct result r = {0};
+	struct mbt_dht *d;
+	uint8_t buf[2048];
+	ssize_t n = -1;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0), rv;
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0 && bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sin, &slen) == 0);
+	assert(mbt_dht_new(&d, &cfg) == 0);
+	assert(mbt_dht_bootstrap(d, "127.0.0.1", ntohs(sin.sin_port)) == 0);
+	if (seq >= 0)
+		rv = mbt_dht_search_mutable_newer(d, k, "feed", 4, seq, found_cb, done_cb, &r);
+	else
+		rv = mbt_dht_search_mutable(d, k, "feed", 4, found_cb, done_cb, &r);
+	assert(rv == 0);
+	/* Skip the find_node of the bootstrap. */
+	for (int i = 0; i < 100; i++) {
+		mbt_ev_step(ev, 10);
+		while ((n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT)) > 0)
+			if (memmem(buf, n, "1:q3:get", 8))
+				goto got;
+	}
+	assert(!"no get");
+got:
+	mbt_dht_free(d);
+	close(fd);
+	if (seq < 0)
+		return memmem(buf, n, "3:seq", 5) != NULL;
+	char want[32];
+	int wlen = snprintf(want, sizeof(want), "3:seqi%llde", (long long)seq);
+
+	return memmem(buf, n, want, wlen) != NULL;
+}
+
+/* Items found from a node that sends seq 1 to each get, as an old node can. */
+static int
+stale_found(const uint8_t seed[32], const uint8_t k[32], int64_t seq)
+{
+	struct sockaddr_in sin = {.sin_family = AF_INET}, from;
+	socklen_t slen = sizeof(sin), flen;
+	struct mbt_dht_config cfg = {.ev = ev};
+	struct result r = {0};
+	struct mbt_dht *d;
+	uint8_t buf[2048], sig[64], out[512];
+	int fd = socket(AF_INET, SOCK_DGRAM, 0), rv;
+
+	sign(sig, seed, "feed", 1, "5:first");
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0 && bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sin, &slen) == 0);
+	assert(mbt_dht_new(&d, &cfg) == 0);
+	assert(mbt_dht_bootstrap(d, "127.0.0.1", ntohs(sin.sin_port)) == 0);
+	if (seq >= 0)
+		rv = mbt_dht_search_mutable_newer(d, k, "feed", 4, seq, found_cb, done_cb, &r);
+	else
+		rv = mbt_dht_search_mutable(d, k, "feed", 4, found_cb, done_cb, &r);
+	assert(rv == 0);
+	for (int i = 0; i < 300 && !r.done; i++) {
+		ssize_t n;
+
+		mbt_ev_step(ev, 10);
+		flen = sizeof(from);
+		while ((n = recvfrom(fd, buf, sizeof(buf), MSG_DONTWAIT, (struct sockaddr *)&from,
+		                     &flen)) > 0) {
+			uint8_t *t = memmem(buf, n, "1:t4:", 5);
+			size_t o = 0;
+
+			if (!memmem(buf, n, "1:q3:get", 8) || !t || t + 9 > buf + n)
+				continue;
+			o += snprintf((char *)out, sizeof(out), "d1:rd2:id20:%.20s1:k32:", STALE_ID);
+			memcpy(out + o, k, 32), o += 32;
+			o += snprintf((char *)out + o, sizeof(out) - o, "3:seqi1e3:sig64:");
+			memcpy(out + o, sig, 64), o += 64;
+			o += snprintf((char *)out + o, sizeof(out) - o, "5:token4:tttt1:v5:firste1:t4:");
+			memcpy(out + o, t + 5, 4), o += 4;
+			o += snprintf((char *)out + o, sizeof(out) - o, "1:y1:re");
+			assert(sendto(fd, out, o, 0, (struct sockaddr *)&from, flen) == (ssize_t)o);
+		}
+	}
+	assert(r.done);
+	mbt_dht_free(d);
+	close(fd);
+	return r.found;
+}
+
 int
 main(void)
 {
@@ -134,6 +232,22 @@ main(void)
 	assert(mbt_dht_search_mutable(node[4], k, "feed", 4, found_cb, done_cb, &r) == 0);
 	wait_done(&r);
 	assert(r.err == 0 && r.seq == 2 && strcmp(r.v, "6:second") == 0);
+
+	/* A search above a seq skips items at or below it. */
+	memset(&r, 0, sizeof(r));
+	assert(mbt_dht_search_mutable_newer(node[4], k, "feed", 4, 2, found_cb, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n == 0 && r.found == 0);
+	memset(&r, 0, sizeof(r));
+	assert(mbt_dht_search_mutable_newer(node[4], k, "feed", 4, 1, found_cb, done_cb, &r) == 0);
+	wait_done(&r);
+	assert(r.err == 0 && r.n == 1 && r.seq == 2 && strcmp(r.v, "6:second") == 0);
+	assert(mbt_dht_search_mutable_newer(node[4], k, "feed", 4, -1, found_cb, done_cb,
+	                                    &r) == -EINVAL);
+	assert(get_has_seq(k, 5) == 1);
+	assert(get_has_seq(k, -1) == 0);
+	assert(stale_found(seed, k, -1) == 1);
+	assert(stale_found(seed, k, 1) == 0);
 
 	/* A node that stores anything serves a forged, newer item. Search skips it. */
 	{

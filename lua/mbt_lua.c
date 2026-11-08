@@ -2879,24 +2879,38 @@ item_wait(lua_State *L, struct llookup *l, int rv)
 	return lua_yieldk(L, 0, lua_gettop(L), wait_k);
 }
 
-/* The k and salt fields of the table at idx. */
+struct item_key {
+	uint8_t k[MBT_DHT_PUBKEY_LEN];
+	char salt[64];
+	size_t saltlen;
+};
+
+/* The k and salt fields of the table at idx. Call it before item_begin, as it can raise. */
 static void
-item_key(lua_State *L, int idx, struct llookup *l, const char **k)
+item_key(lua_State *L, int idx, struct item_key *key)
 {
 	size_t klen;
-	const char *salt;
+	const char *k, *salt;
 
 	lua_getfield(L, idx, "k");
-	*k = luaL_checklstring(L, -1, &klen);
+	k = luaL_checklstring(L, -1, &klen);
 	luaL_argcheck(L, klen == MBT_DHT_PUBKEY_LEN, idx, "k must be 32 bytes");
 	lua_getfield(L, idx, "salt");
-	salt = luaL_optlstring(L, -1, NULL, &l->saltlen);
-	luaL_argcheck(L, l->saltlen <= sizeof(l->salt), idx, "salt is over 64 bytes");
-	if (l->saltlen > 0)
-		memcpy(l->salt, salt, l->saltlen);
-	memcpy(l->k, *k, MBT_DHT_PUBKEY_LEN);
-	l->has_k = true;
+	salt = luaL_optlstring(L, -1, NULL, &key->saltlen);
+	luaL_argcheck(L, key->saltlen <= sizeof(key->salt), idx, "salt is over 64 bytes");
+	if (key->saltlen > 0)
+		memcpy(key->salt, salt, key->saltlen);
+	memcpy(key->k, k, MBT_DHT_PUBKEY_LEN);
 	lua_pop(L, 2);
+}
+
+static void
+item_set_key(struct llookup *l, const struct item_key *key)
+{
+	memcpy(l->k, key->k, MBT_DHT_PUBKEY_LEN);
+	memcpy(l->salt, key->salt, key->saltlen);
+	l->saltlen = key->saltlen;
+	l->has_k = true;
 }
 
 /* d:search(target): ask the network for an immutable item. */
@@ -2916,19 +2930,31 @@ l_dht_search(lua_State *L)
 /*
  * d:search_mutable{k, salt}: the newest item with a good signature, as
  * {v, raw, k, seq, sig, salt}. raw is the bencoded v that the signature covers.
+ * With seq, only an item above it, so nodes with no newer item send no value.
  */
 static int
 l_dht_search_mutable(lua_State *L)
 {
 	struct ldht *ld = check_dht(L, 1);
+	struct item_key key = {0};
+	lua_Integer seq = -1;
 	struct llookup *l;
-	const char *k;
 
 	luaL_checktype(L, 2, LUA_TTABLE);
+	item_key(L, 2, &key);
+	lua_getfield(L, 2, "seq");
+	if (!lua_isnil(L, -1)) {
+		seq = luaL_checkinteger(L, -1);
+		luaL_argcheck(L, seq >= 0, 2, "seq must be 0 or more");
+	}
+	lua_pop(L, 1);
 	l = item_begin(L, ld, false);
-	item_key(L, 2, l, &k);
-	return item_wait(L, l, mbt_dht_search_mutable(ld->d, (const uint8_t *)k, l->salt,
-	    l->saltlen, item_found_cb, item_done_cb, l));
+	item_set_key(l, &key);
+	if (seq >= 0)
+		return item_wait(L, l, mbt_dht_search_mutable_newer(ld->d, key.k, key.salt,
+		    key.saltlen, seq, item_found_cb, item_done_cb, l));
+	return item_wait(L, l, mbt_dht_search_mutable(ld->d, key.k, key.salt, key.saltlen,
+	    item_found_cb, item_done_cb, l));
 }
 
 /* d:publish(value): store and put an immutable item. Returns nodes, target. */
@@ -2964,8 +2990,9 @@ static int
 l_dht_publish_mutable(lua_State *L)
 {
 	struct ldht *ld = check_dht(L, 1);
+	struct item_key key = {0};
 	struct llookup *l;
-	const char *k, *sig, *enc;
+	const char *sig, *enc;
 	size_t siglen, len;
 	lua_Integer seq;
 	int rv;
@@ -2984,10 +3011,11 @@ l_dht_publish_mutable(lua_State *L)
 			return fail(L, rv);
 	}
 	enc = luaL_checklstring(L, -1, &len);
+	item_key(L, 2, &key);
 	l = item_begin(L, ld, true);
-	item_key(L, 2, l, &k);
-	return item_wait(L, l, mbt_dht_publish_mutable(ld->d, (const uint8_t *)k,
-	    (const uint8_t *)sig, seq, l->salt, l->saltlen, enc, len, item_done_cb, l));
+	item_set_key(l, &key);
+	return item_wait(L, l, mbt_dht_publish_mutable(ld->d, key.k, (const uint8_t *)sig, seq,
+	    key.salt, key.saltlen, enc, len, item_done_cb, l));
 }
 
 /* d:id(): our node id in hex. */

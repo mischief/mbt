@@ -95,9 +95,11 @@ Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`
 | 27 | Private Torrents | ✅ Complete |
 | 29 | µTP | ✅ Complete |
 | 32 | DHT IPv6 | ✅ Complete |
-| 44 | DHT Items | ✅ Store and query; no signing |
+| 44 | DHT Items | ✅ Store, search, publish; ed25519 |
+| 46 | Updatable Torrents | ✅ Mutable item search and publish; a search above a seq polls |
 | 47 | Padding Files | ✅ Storage |
 | 48 | Tracker Scrape | ✅ Server |
+| 50 | Publish/Subscribe | ❌ Draft only: no client has it. Poll with a seq |
 | 51 | DHT Infohash Indexing | ✅ Server side |
 | 55 | Holepunch | ✅ Complete |
 
