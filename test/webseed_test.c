@@ -420,6 +420,56 @@ test_cap(void)
 	mbt_storage_memory_destroy(m);
 }
 
+/* The active fake request, or NULL. */
+static struct fake *
+fake_active_one(void)
+{
+	for (int i = 0; i < FAKE_MAX; i++)
+		if (fakes[i].active)
+			return &fakes[i];
+	return NULL;
+}
+
+/*
+ * One slot for two torrents. When the big one ends a request, the small one,
+ * which waits, gets the slot next: the big one does not take it again at once.
+ */
+static void
+test_fair(void)
+{
+	struct mbt_storage_memory *ma = mbt_storage_memory_new(), *mb = mbt_storage_memory_new();
+	struct mbt_session *s = fake_session(1, ma, &one_piece);
+	struct mbt_add_torrent_cfg bcfg = {.storage = mbt_storage_memory_storage(mb)};
+	struct mbt_session_stats st;
+	struct mbt_torrent *a, *b;
+	struct fake *f;
+
+	fake_reset();
+	assert(mbt_session_add_torrent_buf(s, enc, enc_len, NULL, &a) == 0);
+	assert(mbt_torrent_add_webseed(a, "http://a/x") == 0);
+	steps(40);
+	assert(fake_active == 1 && mbt_torrent_webseed_requests(a) == 1);
+	assert(mbt_session_add_torrent_buf(s, small_enc, small_len, &bcfg, &b) == 0);
+	assert(mbt_torrent_add_webseed(b, "http://b/x") == 0);
+	steps(40);
+	assert(mbt_torrent_webseed_waiting(b) && !mbt_torrent_webseed_waiting(a));
+	mbt_session_stats(s, &st);
+	assert(st.webseed_requests == 1 && st.webseed_waiting == 1 && st.webseed_waits > 0);
+
+	fake_finish(fake_active_one(), 206);
+	steps(40);
+	assert((f = fake_active_one()) != NULL && f->length == SMALL_LEN);
+	assert(mbt_torrent_webseed_requests(b) == 1 && mbt_torrent_webseed_requests(a) == 0);
+	fake_finish(f, 206);
+	assert(wait_complete(b, 200));
+	assert(!mbt_torrent_complete(a));
+	steps(40);
+	assert(mbt_torrent_webseed_requests(a) == 1 && !mbt_torrent_webseed_waiting(b));
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(ma);
+	mbt_storage_memory_destroy(mb);
+}
+
 static void
 test_policy_off(void)
 {
@@ -648,6 +698,7 @@ main(void)
 	test_bad_then_good("/busy");
 	test_small_whole_file();
 	test_cap();
+	test_fair();
 	test_policy_off();
 	test_no_hook();
 	test_peer_wins();

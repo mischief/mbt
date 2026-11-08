@@ -4,6 +4,8 @@
 .Sh NAME
 .Nm mbt_torrent_add_webseed ,
 .Nm mbt_torrent_webseed_bytes ,
+.Nm mbt_torrent_webseed_requests ,
+.Nm mbt_torrent_webseed_waiting ,
 .Nm mbt_http_curl_range_fn ,
 .Nm mbt_http_curl_range_cancel ,
 .Nm mbt_http_curl_set_ca ,
@@ -15,6 +17,10 @@
 .Fn mbt_torrent_add_webseed "struct mbt_torrent *t" "const char *url"
 .Ft uint64_t
 .Fn mbt_torrent_webseed_bytes "struct mbt_torrent *t"
+.Ft int
+.Fn mbt_torrent_webseed_requests "struct mbt_torrent *t"
+.Ft int
+.Fn mbt_torrent_webseed_waiting "struct mbt_torrent *t"
 .In mbt/http_curl.h
 .Ft int
 .Fn mbt_http_curl_set_ca "struct mbt_http_curl *c" "const void *pem" "size_t len"
@@ -51,6 +57,11 @@ If a peer has the next piece, the web seed ends the request.
 Each piece gets a hash check like a piece from a peer.
 .Fn mbt_torrent_webseed_bytes
 returns the bytes received from web seeds.
+.Fn mbt_torrent_webseed_requests
+returns the web seed requests of the torrent now.
+.Fn mbt_torrent_webseed_waiting
+returns 1 while the torrent waits for a request slot of the session.
+A torrent that waits does not stall: its turn comes.
 .Sh POLICY
 .Vt struct mbt_webseed_policy
 sets when web seeds run.
@@ -97,6 +108,13 @@ Web seeds always take pieces.
 .Fa webseed_max_requests
 limits the range requests in a session.
 The default is 16.
+Torrents that find each slot in use wait in line, and a freed slot goes to
+the first in line, so a torrent that just ended a request cannot take the
+slot back from one that waits.
+A torrent that stops asking for 600 ms leaves the line.
+.Xr mbt_session_stats 3
+counts the requests now, the torrents that wait, and each ask that found no
+slot.
 .Sh FAILURES
 A hash mismatch, or HTTP status 404 or 410, drops the URL for the session.
 Other failures wait from 5 seconds up to 5 minutes, and honor Retry-After.

@@ -162,6 +162,9 @@ struct mbt_session {
 	struct mbt_webseed_policy webseed;
 	int webseed_max;
 	int webseed_active;
+	struct webseed_wait *webseed_wait; /* sets that wait for a request slot, oldest first */
+	int webseed_nwait, webseed_wait_cap;
+	uint64_t webseed_waits;  /* asks that found no slot */
 	int stops_pending;
 	int adding_fallbacks;
 	int dht_no_bootstrap;
@@ -454,6 +457,7 @@ session_lsd_wake(struct mbt_session *s)
 static void session_dht_request(struct mbt_session *s, struct session_torrent *st, int want);
 static int session_at_cap(struct mbt_session *s);
 static int session_conn_count(struct mbt_session *s);
+static int session_webseed_nwaiting(const struct mbt_session *s);
 
 /* The session runs DHT lookups for st. */
 static int
@@ -1521,6 +1525,7 @@ mbt_session_free(struct mbt_session *s)
 	if (s->state_ops && s->state_ops->close)
 		s->state_ops->close(s->state_ctx);
 	free((void *)s->dht_cfg.state);
+	free(s->webseed_wait);
 	free(s);
 }
 
@@ -1984,6 +1989,9 @@ mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out)
 	out->connections = session_conn_count(s);
 	out->dials_capped = s->dials_capped;
 	out->accepts_capped = s->accepts_capped;
+	out->webseed_requests = s->webseed_active;
+	out->webseed_waiting = session_webseed_nwaiting(s);
+	out->webseed_waits = s->webseed_waits;
 }
 
 int
@@ -2129,13 +2137,69 @@ session_webseed_hook(struct mbt_session *s, mbt_http_range_fn *fn,
 	return 1;
 }
 
-int
-session_webseed_acquire(struct mbt_session *s)
+/*
+ * Web seed request slots go first come, first served across torrents. A set
+ * that finds no slot waits in line and keeps its place while it asks again.
+ * A set that stops asking for WEBSEED_WAIT_STALE_MS leaves the line.
+ */
+#define WEBSEED_WAIT_STALE_MS 600
+
+struct webseed_wait {
+	struct mbt_webseed_set *set;
+	uint64_t asked_ms;
+};
+
+static int
+webseed_wait_find(const struct mbt_session *s, const struct mbt_webseed_set *set)
 {
-	if (s->webseed_active >= s->webseed_max)
-		return -EBUSY;
-	s->webseed_active++;
-	return 0;
+	for (int i = 0; i < s->webseed_nwait; i++)
+		if (s->webseed_wait[i].set == set)
+			return i;
+	return -1;
+}
+
+static void
+webseed_wait_remove(struct mbt_session *s, int i)
+{
+	memmove(&s->webseed_wait[i], &s->webseed_wait[i + 1],
+	        (size_t)(s->webseed_nwait - i - 1) * sizeof(s->webseed_wait[0]));
+	s->webseed_nwait--;
+}
+
+int
+session_webseed_acquire(struct mbt_session *s, struct mbt_webseed_set *set)
+{
+	uint64_t now = session_now_usec() / 1000;
+	int i;
+
+	while (s->webseed_nwait > 0 && s->webseed_wait[0].set != set &&
+	       now - s->webseed_wait[0].asked_ms >= WEBSEED_WAIT_STALE_MS)
+		webseed_wait_remove(s, 0);
+	i = webseed_wait_find(s, set);
+	if (s->webseed_active < s->webseed_max && (s->webseed_nwait == 0 || i == 0)) {
+		if (i == 0)
+			webseed_wait_remove(s, 0);
+		s->webseed_active++;
+		if (s->webseed_nwait > 0 && s->webseed_active < s->webseed_max)
+			webseed_set_kick(s->webseed_wait[0].set);
+		return 0;
+	}
+	s->webseed_waits++;
+	if (i < 0) {
+		if (s->webseed_nwait == s->webseed_wait_cap) {
+			int cap = s->webseed_wait_cap ? s->webseed_wait_cap * 2 : 16;
+			struct webseed_wait *w = reallocarray(s->webseed_wait, (size_t)cap, sizeof(*w));
+
+			if (!w)
+				return -EBUSY;
+			s->webseed_wait = w;
+			s->webseed_wait_cap = cap;
+		}
+		i = s->webseed_nwait++;
+		s->webseed_wait[i].set = set;
+	}
+	s->webseed_wait[i].asked_ms = now;
+	return -EBUSY;
 }
 
 void
@@ -2143,6 +2207,40 @@ session_webseed_release(struct mbt_session *s)
 {
 	if (s && s->webseed_active > 0)
 		s->webseed_active--;
+	if (s && s->webseed_nwait > 0)
+		webseed_set_kick(s->webseed_wait[0].set);
+}
+
+void
+session_webseed_forget(struct mbt_session *s, struct mbt_webseed_set *set)
+{
+	int i = s ? webseed_wait_find(s, set) : -1;
+
+	if (i >= 0)
+		webseed_wait_remove(s, i);
+}
+
+/* Waiting: in line, and asked again in the last WEBSEED_WAIT_STALE_MS. */
+static int
+webseed_wait_fresh(const struct mbt_session *s, int i)
+{
+	return i >= 0 && session_now_usec() / 1000 - s->webseed_wait[i].asked_ms < WEBSEED_WAIT_STALE_MS;
+}
+
+int
+session_webseed_waiting(struct mbt_session *s, const struct mbt_webseed_set *set)
+{
+	return s && webseed_wait_fresh(s, webseed_wait_find(s, set));
+}
+
+static int
+session_webseed_nwaiting(const struct mbt_session *s)
+{
+	int n = 0;
+
+	for (int i = 0; i < s->webseed_nwait; i++)
+		n += webseed_wait_fresh(s, i);
+	return n;
 }
 
 static void

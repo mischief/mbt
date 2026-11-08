@@ -1592,6 +1592,18 @@ mbt_torrent_webseed_bytes(struct mbt_torrent *t)
 	return webseed_set_bytes(t->webseeds);
 }
 
+int
+mbt_torrent_webseed_requests(struct mbt_torrent *t)
+{
+	return webseed_set_requests(t->webseeds);
+}
+
+int
+mbt_torrent_webseed_waiting(struct mbt_torrent *t)
+{
+	return t->webseeds && session_webseed_waiting(torrent_session(t), t->webseeds);
+}
+
 static void
 on_metadata_request(struct mbt_peer *p, int piece, void *arg)
 {

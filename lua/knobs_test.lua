@@ -88,6 +88,8 @@ local function check()
 	local urls = t5:trackers()
 	assert(#urls == 2 and urls[1] == url1 and urls[2] == url2)
 	assert(t5:webseeds()[1] == ws)
+	local st5 = t5:stats()
+	assert(st5.webseed_waiting == false and st5.webseed_requests == 0)
 	s5:close()
 
 	local s3 = assert(mbt.session{dht_bootstrap = false})
@@ -102,6 +104,7 @@ local function check()
 	assert(not pcall(mbt.session, {max_connections = -1}))
 	local cs = assert(mbt.session{port = 0, max_connections = 4}):stats()
 	assert(cs.connections == 0 and cs.dials_capped == 0 and cs.accepts_capped == 0)
+	assert(cs.webseed_requests == 0 and cs.webseed_waiting == 0 and cs.webseed_waits == 0)
 
 	-- pcp_status with PCP off.
 	local ps = assert(mbt.session{port = 0}):pcp_status()

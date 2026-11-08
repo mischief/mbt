@@ -81,6 +81,7 @@ void webseed_set_stop(struct mbt_webseed_set *set);
 void webseed_set_free(struct mbt_webseed_set *set);
 void webseed_set_sources_empty(struct mbt_webseed_set *set);
 void webseed_set_kick(struct mbt_webseed_set *set);
+int webseed_set_requests(const struct mbt_webseed_set *set);
 uint64_t webseed_set_bytes(const struct mbt_webseed_set *set);
 int webseed_set_busy(const struct mbt_webseed_set *set);
 int webseed_set_count(const struct mbt_webseed_set *set);
@@ -112,8 +113,10 @@ void torrent_webseed_sources_empty(struct mbt_torrent *t);
 
 int session_webseed_hook(struct mbt_session *s, mbt_http_range_fn *fn,
                          mbt_http_range_cancel_fn *cancel, void **arg);
-int session_webseed_acquire(struct mbt_session *s);
+int session_webseed_acquire(struct mbt_session *s, struct mbt_webseed_set *set);
 void session_webseed_release(struct mbt_session *s);
+void session_webseed_forget(struct mbt_session *s, struct mbt_webseed_set *set);
+int session_webseed_waiting(struct mbt_session *s, const struct mbt_webseed_set *set);
 int session_torrent_no_sources(struct mbt_session *s, struct mbt_torrent *t);
 int mbt_session_max_pipeline(struct mbt_session *s);
 int mbt_picker_rarest_bucket(struct mbt_torrent *t, void *peer, void *ctx);

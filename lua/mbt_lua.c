@@ -1413,7 +1413,7 @@ l_session_stats(lua_State *L)
 	struct mbt_session_stats st;
 
 	mbt_session_stats(check_session(L, 1)->s, &st);
-	lua_createtable(L, 0, 9);
+	lua_createtable(L, 0, 12);
 	SET_INT("torrents", st.torrents);
 	if (st.dht_nodes >= 0)
 		SET_INT("dht_nodes", st.dht_nodes);
@@ -1424,6 +1424,9 @@ l_session_stats(lua_State *L)
 	SET_INT("connections", st.connections);
 	SET_INT("dials_capped", st.dials_capped);
 	SET_INT("accepts_capped", st.accepts_capped);
+	SET_INT("webseed_requests", st.webseed_requests);
+	SET_INT("webseed_waiting", st.webseed_waiting);
+	SET_INT("webseed_waits", st.webseed_waits);
 	return 1;
 }
 
@@ -1674,6 +1677,8 @@ l_stats(lua_State *L)
 	SET_INT("bytes_uploaded", mbt_torrent_bytes_uploaded(t));
 	SET_INT("hash_failures", mbt_torrent_hash_failures(t));
 	SET_INT("webseed_bytes", mbt_torrent_webseed_bytes(t));
+	SET_INT("webseed_requests", mbt_torrent_webseed_requests(t));
+	SET_BOOL("webseed_waiting", mbt_torrent_webseed_waiting(t));
 	{
 		struct mbt_source_bytes b[MBT_SOURCE_COUNT];
 
@@ -3389,7 +3394,7 @@ l_metainfo(lua_State *L)
 
 	if (rv < 0)
 		return fail(L, rv);
-	lua_createtable(L, 0, 9);
+	lua_createtable(L, 0, 12);
 	SET_STR("name", mbt_metainfo_name(mi));
 	SET_STR("infohash", mbt_metainfo_infohash_hex(mi));
 	SET_STR("comment", mbt_metainfo_comment(mi));

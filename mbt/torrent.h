@@ -141,6 +141,9 @@ MBT_API uint64_t mbt_torrent_hash_failures(struct mbt_torrent *t); /* with web s
  */
 MBT_API int mbt_torrent_add_webseed(struct mbt_torrent *t, const char *url);
 MBT_API uint64_t mbt_torrent_webseed_bytes(struct mbt_torrent *t); /* bytes from web seeds */
+MBT_API int mbt_torrent_webseed_requests(struct mbt_torrent *t); /* web seed requests now */
+/* 1 while the torrent waits for a web seed request slot of the session */
+MBT_API int mbt_torrent_webseed_waiting(struct mbt_torrent *t);
 MBT_API int mbt_torrent_webseed_count(struct mbt_torrent *t);
 MBT_API const char *mbt_torrent_webseed(struct mbt_torrent *t, int idx);
 MBT_API int mbt_torrent_peer_count(struct mbt_torrent *t);

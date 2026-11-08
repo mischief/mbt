@@ -186,6 +186,9 @@ struct mbt_session_stats {
 	uint64_t bytes_downloaded;
 	uint64_t bytes_uploaded;
 	int connections;          /* peers, dials and accepts now */
+	int webseed_requests;     /* web seed requests now */
+	int webseed_waiting;      /* torrents that wait for a web seed request slot */
+	uint64_t webseed_waits;   /* asks for a web seed slot that found none */
 	uint64_t dials_capped;    /* dials not made at max_connections */
 	uint64_t accepts_capped;  /* accepts closed at max_connections */
 };

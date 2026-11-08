@@ -167,7 +167,9 @@ reference. A session that the collector frees stops its transfers.
   `lsd_announces` (LSD packets from other clients), `lsd_peers` (peers in them
   for our torrents), `bytes_downloaded`, `bytes_uploaded`, `connections`
   (peer sockets now), and `dials_capped` and `accepts_capped` (the dials and
-  accepts that `max_connections` stopped).
+  accepts that `max_connections` stopped), `webseed_requests`,
+  `webseed_waiting` (torrents in line for a web seed request slot) and
+  `webseed_waits` (asks for a slot that found none).
 - `s:dht_bootstrap(addr, port)`, `s:reannounce()`.
 - `s:stop_announce()` sends event=stopped for all torrents, and returns the
   replies to wait for. `s:stops_pending()` counts them. Wait a short time
@@ -196,7 +198,9 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 - `t:stats()` returns a table with `name`, `state`, `progress`, `complete`,
   `has_metadata`, `private`, `piece_count`, `piece_length`, `have_count`,
   `bytes_downloaded`, `bytes_uploaded`, `bytes_by_source` (as
-  `s:bytes_by_source()`), `hash_failures`, `webseed_bytes`,
+  `s:bytes_by_source()`), `hash_failures`, `webseed_bytes`, `webseed_requests`
+  (web seed requests now), `webseed_waiting` (true while it waits for a web
+  seed request slot of the session, which is not a stall),
   `peer_count`, `upload_rate`, `download_rate`, `dir`
   and, after a failure, `error`.
 - `t:peers()` returns a list of tables with `addr`, `client`, `port`,

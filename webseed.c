@@ -283,7 +283,7 @@ webseed_start(struct mbt_webseed *w)
 		webseed_drop(w, "bad URL");
 		return;
 	}
-	if (session_webseed_acquire(s) < 0)
+	if (session_webseed_acquire(s, w->set) < 0)
 		return;
 	if ((piece = torrent_webseed_pick(t)) < 0) {
 		session_webseed_release(s);
@@ -500,6 +500,7 @@ webseed_set_stop(struct mbt_webseed_set *set)
 
 	if (!set)
 		return;
+	session_webseed_forget(torrent_session(set->t), set);
 	SLIST_FOREACH(w, &set->list, entry)
 		webseed_stop(w);
 	if (set->timer)
@@ -579,4 +580,17 @@ uint64_t
 webseed_set_bytes(const struct mbt_webseed_set *set)
 {
 	return set ? set->bytes : 0;
+}
+
+int
+webseed_set_requests(const struct mbt_webseed_set *set)
+{
+	const struct mbt_webseed *w;
+	int n = 0;
+
+	if (!set)
+		return 0;
+	SLIST_FOREACH(w, &set->list, entry)
+		n += w->req != NULL;
+	return n;
 }
