@@ -12,6 +12,7 @@
 
 #include "mbt/event.h"
 #include "mbt/tracker_server.h"
+#include "test_util.h"
 
 /* Above HTTP_MAX_CONNS. The rest must fit in a listen backlog of 128. */
 #define NCONN 320
@@ -39,9 +40,8 @@ main(void)
 
 	/* All connect, and the server accepts what it will, before any write. */
 	for (int i = 0; i < NCONN; i++) {
-		fd[i] = socket(AF_INET, SOCK_STREAM, 0);
+		fd[i] = test_connect(ev, &sa);
 		assert(fd[i] >= 0);
-		assert(connect(fd[i], (struct sockaddr *)&sa, sizeof(sa)) == 0);
 		mbt_ev_step(ev, 0);
 	}
 	for (int i = 0; i < 2000; i++)

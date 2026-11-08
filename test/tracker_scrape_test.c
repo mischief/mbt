@@ -12,6 +12,7 @@
 #include "mbt/be.h"
 #include "mbt/event.h"
 #include "mbt/tracker_server.h"
+#include "test_util.h"
 
 #define STEPS 200                /* 2 seconds at 10 ms */
 #define HASH_A "%00%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB%AB"
@@ -31,11 +32,10 @@ http(const char *line, size_t *body_len)
 	    .sin_port = htons(mbt_tracker_http_port(th)),
 	    .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
 	char req[1024];
-	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	int fd = test_connect(ev, &sa);
 	size_t got = 0;
 
 	assert(fd >= 0);
-	assert(connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
 	snprintf(req, sizeof(req), "GET %s HTTP/1.0\r\n\r\n", line);
 	assert(send(fd, req, strlen(req), 0) == (ssize_t)strlen(req));
 	for (int i = 0; i < STEPS; i++) {

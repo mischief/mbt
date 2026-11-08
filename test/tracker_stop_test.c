@@ -16,6 +16,7 @@
 #include "mbt/storage.h"
 #include "mbt/torrent.h"
 #include "mbt/tracker_server.h"
+#include "test_util.h"
 
 #define WAIT_STEPS 1000          /* 10 seconds at 10 ms */
 
@@ -70,10 +71,9 @@ static void
 http_announce(struct sockaddr_in *sa, const char *event)
 {
 	char req[256], resp[1024];
-	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	int fd = test_connect(ev, sa);
 
 	assert(fd >= 0);
-	assert(connect(fd, (struct sockaddr *)sa, sizeof(*sa)) == 0);
 	snprintf(req, sizeof(req), "GET /announce?info_hash=%%AB%%AB%%AB%%AB%%AB%%AB%%AB%%AB%%AB%%AB"
 	         "%%AB%%AB%%AB%%AB%%AB%%AB%%AB%%AB%%AB%%AB&port=6000&left=0%s HTTP/1.0\r\n\r\n", event);
 	assert(send(fd, req, strlen(req), 0) == (ssize_t)strlen(req));

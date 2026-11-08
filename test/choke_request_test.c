@@ -101,8 +101,7 @@ main(void)
 	memset(hs + 48, 'x', 20);
 	sa.sin_port = htons(mbt_session_listen_port(s));
 	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	fd = socket(AF_INET, SOCK_STREAM, 0);
-	assert(fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+	assert((fd = test_connect(ev, &sa)) >= 0);
 	assert(fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
 	assert(send(fd, hs, sizeof(hs), 0) == (ssize_t)sizeof(hs));
 	for (int i = 0; i < WAIT_STEPS && got < (int)sizeof(peer_hs); i++) {

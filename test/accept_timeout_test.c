@@ -15,6 +15,7 @@
 #include "mbt/infohash.h"
 #include "mbt/mse.h"
 #include "mbt/session.h"
+#include "test_util.h"
 
 #define HASH "abababababababababababababababababababab"
 #define WAIT_STEPS 500           /* 5 seconds at 10 ms */
@@ -27,12 +28,11 @@ static int
 dial(void)
 {
 	struct sockaddr_in sa = {.sin_family = AF_INET};
-	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	int fd;
 
-	assert(fd >= 0);
 	sa.sin_port = htons(mbt_session_listen_port(sess));
 	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	assert(connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+	assert((fd = test_connect(ev, &sa)) >= 0);
 	assert(fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
 	return fd;
 }
