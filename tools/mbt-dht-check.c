@@ -5,6 +5,7 @@
  * node gives no reply to the first queries.
  * Exit status: 0 if the node has peers for all, 1 if not, 2 for a usage error.
  */
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
 #include <signal.h>
@@ -68,10 +69,11 @@ usage(void)
 {
 	fprintf(stderr, "usage: mbt-dht-check [-a port] [-f file] [-j window] [-t ms] [-v] host:port "
 	        "[infohash ...]\n"
+	        "       mbt-dht-check -n [-t ms] host:port\n"
 	        "  -a port    announce this peer port, then check that it took\n"
 	        "  -f file    read infohashes from file, one per line, - for stdin\n"
 	        "  -j window  queries in flight (default %d)\n"
-	        "  -t ms      wait this long for each reply (default 5000)\n"
+	        "  -n         print the nodes in find_node replies, one per line\n"	        "  -t ms      wait this long for each reply (default 5000)\n"
 	        "  -v         print one line per infohash\n", WINDOW_DEFAULT);
 	exit(2);
 }
@@ -307,19 +309,113 @@ parse_node(char *arg)
 	resolve_host();
 }
 
+/* -n: the nodes in find_node replies, as addr:port. */
+#define FIND_QUERIES 4
+#define NODE_INFO_V6 38
+#define NODE_TEXT 64
+
+static char (*found)[NODE_TEXT];
+static size_t nfound, found_cap;
+static int finds_left, find_replies;
+
+static void
+found_add(const char *s)
+{
+	for (size_t i = 0; i < nfound; i++)
+		if (strcmp(found[i], s) == 0)
+			return;
+	if (nfound == found_cap) {
+		found_cap = found_cap ? found_cap * 2 : 64;
+		if ((found = reallocarray(found, found_cap, sizeof(*found))) == NULL)
+			errx(2, "out of memory");
+	}
+	snprintf(found[nfound++], NODE_TEXT, "%s", s);
+}
+
+/* Each compact node in v: 20 id bytes, then the address and the port. */
+static void
+found_nodes(const struct mbt_be_value *v, size_t len, int family)
+{
+	size_t alen = family == AF_INET ? 4 : 16;
+	char ip[INET6_ADDRSTRLEN], s[NODE_TEXT];
+
+	if (!v || v->type != BE_STRING)
+		return;
+	for (size_t i = 0; i + len <= v->string.len; i += len) {
+		const uint8_t *p = (const uint8_t *)v->string.buf + i + HASH_LEN;
+		unsigned port = (unsigned)p[alen] << 8 | p[alen + 1];
+
+		if (inet_ntop(family, p, ip, sizeof(ip)) == NULL)
+			continue;
+		snprintf(s, sizeof(s), family == AF_INET ? "%s:%u" : "[%s]:%u", ip, port);
+		found_add(s);
+	}
+}
+
+static void
+find_done(struct mbt_be_value *reply, int rv, void *arg)
+{
+	struct mbt_be_value *r = rv == 0 ? mbt_be_find(reply, "r") : NULL;
+
+	(void)arg;
+	finds_left--;
+	if (!r)
+		return;
+	find_replies++;
+	found_nodes(mbt_be_find(r, "nodes"), NODE_INFO_V4, AF_INET);
+	found_nodes(mbt_be_find(r, "nodes6"), NODE_INFO_V6, AF_INET6);
+}
+
+static int
+cmp_text(const void *a, const void *b)
+{
+	return strcmp(a, b);
+}
+
+/* Ask for the nodes near a few random targets. Exit 1 with no reply. */
+static int
+list_nodes(void)
+{
+	for (int i = 0; i < FIND_QUERIES; i++) {
+		struct mbt_be_value *a = args_new();
+		uint8_t target[HASH_LEN];
+
+		arc4random_buf(target, sizeof(target));
+		if (mbt_be_dict_append_string(a, "target", target, HASH_LEN) < 0)
+			errx(2, "out of memory");
+		if (mbt_dht_query(dht, host, node_port, "find_node", a, find_done, NULL) == 0)
+			finds_left++;
+		mbt_be_unref(a);
+	}
+	while (finds_left > 0)
+		mbt_ev_step(ev, STEP_MS);
+	if (nfound > 0)
+		qsort(found, nfound, sizeof(*found), cmp_text);
+	for (size_t i = 0; i < nfound; i++)
+		printf("%s\n", found[i]);
+	free(found);
+	if (find_replies == 0) {
+		fprintf(stderr, "mbt-dht-check: no reply\n");
+		return 1;
+	}
+	return 0;
+}
+
 int
 main(int argc, char *argv[])
 {
 	int reply_ms = 0;
+	int nodes_mode = 0;
 	size_t window = WINDOW_DEFAULT, with_peers = 0, nodes_only = 0, silent = 0, told = 0;
 	const char *list = NULL;
 	int ch, rv;
 
-	while ((ch = getopt(argc, argv, "a:f:j:t:vh")) != -1) {
+	while ((ch = getopt(argc, argv, "a:f:j:nt:vh")) != -1) {
 		switch (ch) {
 		case 'a': announce_port = (uint16_t)mbt_arg_int(optarg, 1, UINT16_MAX); break;
 		case 'f': list = optarg; break;
 		case 'j': window = (size_t)mbt_arg_int(optarg, 1, 128); break;
+		case 'n': nodes_mode = 1; break;
 		case 't': reply_ms = (int)mbt_arg_int(optarg, 1, 600000); break;
 		case 'v': verbose = 1; break;
 		default: usage();
@@ -329,12 +425,14 @@ main(int argc, char *argv[])
 	argv += optind;
 	if (argc < 1)
 		usage();
+	if (nodes_mode && (argc != 1 || list || announce_port))
+		usage();
 	parse_node(argv[0]);
 	for (int i = 1; i < argc; i++)
 		add_hash(argv[i]);
 	if (list)
 		read_list(list);
-	if (count == 0)
+	if (count == 0 && !nodes_mode)
 		usage();
 
 	signal(SIGPIPE, SIG_IGN);
@@ -345,6 +443,12 @@ main(int argc, char *argv[])
 
 	if ((rv = mbt_dht_new(&dht, &cfg)) < 0)
 		errx(2, "dht: %s", strerror(-rv));
+	if (nodes_mode) {
+		rv = list_nodes();
+		mbt_dht_free(dht);
+		mbt_ev_destroy(ev);
+		return rv;
+	}
 
 	run_queries(window);
 	ask_stored();

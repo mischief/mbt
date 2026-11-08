@@ -69,4 +69,26 @@ case $OUT in
 esac
 "$DHTD" -n -b localhost:1 2>/dev/null
 [ $? -eq 1 ] || fail "-n with -b status"
+# -n lists the nodes of find_node replies: the listen only node learns a second one.
+PORT2=$((PORT + 1))
+"$DHTD" -p "$PORT2" -b "127.0.0.1:$PORT" 2>/dev/null &
+NODE2=$!
+trap 'kill $NODE $NODE2 2>/dev/null; rm -f "$LIST"' EXIT
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	OUT=$("$CHECK" -n -t 500 "127.0.0.1:$PORT") || fail "-n status: $OUT"
+	case $OUT in
+	*"127.0.0.1:$PORT2"*) break ;;
+	esac
+	sleep 0.3
+done
+case $OUT in
+*"127.0.0.1:$PORT2"*) ;;
+*) fail "-n nodes: $OUT" ;;
+esac
+# Earlier runs of the check are nodes too. All of them are on loopback.
+echo "$OUT" | grep -qv "^127\.0\.0\.1:[0-9]*$" && fail "-n other nodes: $OUT"
+ERR=$("$CHECK" -n -t 300 "127.0.0.1:1" 2>&1)
+[ $? -eq 1 ] || fail "-n dead node status: $ERR"
+"$CHECK" -n "127.0.0.1:$PORT" "$A" 2>/dev/null
+[ $? -eq 2 ] || fail "-n with a hash status"
 echo "dht_check: ok"
