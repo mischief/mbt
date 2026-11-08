@@ -201,6 +201,14 @@ to add a torrent with no storage.
 It fetches metadata and then holds until
 .Xr mbt_torrent_set_storage 3 .
 .Pp
+Set
+.Fa seed
+when the data is known to be whole.
+The torrent has each piece at once, with no verify at start.
+It hashes each piece at its first upload.
+A piece that does not match stops the torrent with
+.Er EIO .
+.Pp
 Adding a torrent the session has returns that torrent and ignores
 .Fa cfg .
 Metainfo for a torrent with no metadata supplies its metadata.

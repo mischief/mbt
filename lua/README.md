@@ -201,6 +201,9 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
   the raw info dictionary, or nothing before it is known.
 - `t:set_no_upload(on)` stops sending pieces to peers. The add calls take
   `no_upload = true`. Metadata requests still get an answer.
+- The add calls take `seed = true` for data known to be whole: the torrent has
+  each piece at once, with no verify. Each piece is hashed at its first
+  upload, and a bad one stops the torrent with EIO.
 - `t:add_webseed(url)` adds a BEP 19 web seed, for a single-file torrent.
   `t:webseeds()` lists them.
   `t:webseed_bytes()` returns the bytes from web seeds.

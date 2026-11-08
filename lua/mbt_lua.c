@@ -1133,6 +1133,7 @@ add_opts(lua_State *L, int idx, struct mbt_add_torrent_cfg *cfg,
 	if (lua_istable(L, idx)) {
 		opt_webseed(L, idx, &cfg->webseed);
 		cfg->no_upload = opt_bool(L, idx, "no_upload", false);
+		cfg->seed = opt_bool(L, idx, "seed", false);
 	}
 	if (lua_isnoneornil(L, idx))
 		return 0;

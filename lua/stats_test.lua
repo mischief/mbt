@@ -51,6 +51,13 @@ local function check()
 		local s = a:stats()
 		assert(s.torrents == 1 and s.lsd_announces >= s.lsd_peers)
 		assert(s.bytes_uploaded == a:bytes_uploaded())
+
+		-- seed = true: every piece at once, with no verify.
+		local c = assert(mbt.session{dir = tmp .. "/a", port = 0})
+		local ct = assert(c:add_torrent_buf(torrent, {seed = true}))
+		local cs = ct:stats()
+		assert(cs.have_count == mbt.metainfo(torrent).piece_count and cs.state == "seeding", cs.state)
+		c:close()
 	end)
 	a:close()
 	b:close()

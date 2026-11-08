@@ -47,6 +47,7 @@ struct mbt_torrent_config {
 	struct mbt_timers timers;
 	struct mbt_webseed_policy webseed;
 	int no_upload;                     /* send no pieces to peers */
+	int seed;                          /* the data is whole; see mbt_add_torrent_cfg */
 };
 
 /* Torrent events reported to session */

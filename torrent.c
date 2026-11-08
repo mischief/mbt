@@ -182,6 +182,8 @@ struct mbt_torrent {
 	int verifying; /* 1 while initial SHA1 verify is running */
 	int no_download; /* read-only storage: request no pieces */
 	int no_upload;   /* send no pieces */
+	int seed_mode;   /* the data is whole: no verify at start */
+	struct mbt_bitmap *checked; /* seed mode: pieces hashed since the start */
 	uint64_t down_gone;      /* bytes from peers that left */
 	uint64_t up_gone;        /* bytes to peers that left */
 	struct mbt_source_bytes gone_by_source[MBT_SOURCE_COUNT];
@@ -401,6 +403,7 @@ bucket_piece_complete(struct mbt_torrent *t, uint32_t piece)
 }
 
 static void verify_tick(struct mbt_ev_timer *timer, void *arg);
+static int seed_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len);
 
 static void
 verify_complete(struct mbt_torrent *t)
@@ -1719,7 +1722,7 @@ on_request(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length,
 	              mbt_peer_addr(p), mbt_peer_conn_port(p), piece, offset, length);
 
 	/* BEP 3: a choked peer gets nothing. */
-	if (t->no_upload || !tp || tp->am_choking) {
+	if (t->no_upload || t->error || !tp || tp->am_choking) {
 		mbt_peer_send_reject(p, piece, offset, length);
 		return;
 	}
@@ -1745,7 +1748,7 @@ on_request(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length,
 		return;
 
 	int rv = t->storage->ops->read_piece(t->storage_h, piece, buf, plen);
-	if (rv < 0) {
+	if (rv < 0 || seed_check(t, piece, buf, plen) < 0) {
 		free(buf);
 		return;
 	}
@@ -2320,6 +2323,7 @@ mbt_torrent_new(struct mbt_torrent **out, struct mbt_torrent_config *cfg)
 	t->timers = cfg->timers;
 	t->webseed_policy = cfg->webseed;
 	t->no_upload = cfg->no_upload;
+	t->seed_mode = cfg->seed;
 
 	mbt_peerdb_init(&t->peerdb);
 	TAILQ_INIT(&t->peers);
@@ -2380,6 +2384,7 @@ mbt_torrent_free(struct mbt_torrent *t)
 	free(t->verify_buf);
 	mbt_peerdb_free(&t->peerdb);
 	mbt_bitmap_unref(t->have);
+	mbt_bitmap_unref(t->checked);
 	mbt_bitmap_unrefp(&t->metadata_recv);
 	free(t->metadata);
 	free(t->name);
@@ -2461,6 +2466,47 @@ metadata_files_free(struct mbt_torrent *t)
 }
 
 /* Open storage and start a verify of data already there. */
+/*
+ * Seed mode: take each piece as had, with no verify. The completion
+ * callbacks run from the loop, as after a verify.
+ */
+static int
+seed_attach(struct mbt_torrent *t)
+{
+	if (!t->checked && mbt_bitmap_new_bits(&t->checked, t->piece_count) < 0)
+		return -ENOMEM;
+	for (uint32_t i = 0; i < t->piece_count; i++)
+		if (mbt_bitmap_isset(t->have, i) <= 0) {
+			mbt_bitmap_set(t->have, i);
+			t->have_count++;
+			bucket_piece_complete(t, i);
+		}
+	t->verify_cursor = t->piece_count;
+	return mbt_ev_timer_new(t->ev, &t->verify_timer, 0, verify_tick, t);
+}
+
+/* Seed mode: hash a piece at its first read for upload. */
+static int
+seed_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len)
+{
+	SHA1_CTX ctx;
+	uint8_t digest[20];
+
+	if (!t->checked || mbt_bitmap_isset(t->checked, piece) > 0)
+		return 0;
+	SHA1Init(&ctx);
+	SHA1Update(&ctx, buf, len);
+	SHA1Final(digest, &ctx);
+	if (memcmp(digest, piece_hash(t, piece), 20) != 0) {
+		mbt_log_warn(MBT_LOG_TORRENT, "seed piece %u does not match its hash", piece);
+		t->hash_failures++;
+		torrent_fail(t, -EIO);
+		return -EIO;
+	}
+	mbt_bitmap_set(t->checked, piece);
+	return 0;
+}
+
 static int
 storage_attach(struct mbt_torrent *t)
 {
@@ -2474,6 +2520,8 @@ storage_attach(struct mbt_torrent *t)
 	}
 	t->no_download = t->storage_h && t->storage->ops->read_only &&
 	                 t->storage->ops->read_only(t->storage_h) > 0;
+	if (t->storage_h && t->storage->ops->read_piece && !t->verifying && t->seed_mode)
+		return seed_attach(t);
 	if (t->storage_h && t->storage->ops->read_piece && !t->verifying) {
 		t->verify_buf = malloc(t->piece_length);
 		if (t->verify_buf) {
