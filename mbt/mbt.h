@@ -9,5 +9,10 @@
 #include <mbt/torrent.h>
 #include <mbt/storage.h>
 #include <mbt/log.h>
+#include <mbt/export.h>
+
+/* The library version, such as "0.2.0". MBT_VERSION in mbt/version.h is the
+ * version a program was built against. */
+MBT_API const char *mbt_version(void);
 
 #endif

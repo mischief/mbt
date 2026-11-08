@@ -2,9 +2,14 @@
 .Dt MBT 3
 .Os
 .Sh NAME
-.Nm mbt
+.Nm mbt ,
+.Nm mbt_version
 .Nd BitTorrent toolkit library
 .Sh SYNOPSIS
+.In mbt/mbt.h
+.In mbt/version.h
+.Ft "const char *"
+.Fn mbt_version void
 .In mbt/session.h
 .In mbt/torrent.h
 .In mbt/peer.h
@@ -15,7 +20,7 @@
 is a production-grade BitTorrent protocol library written in C.
 It implements BEP 3 (core protocol), BEP 5 (DHT), BEP 6 (Fast Extension),
 BEP 9 (metadata exchange), BEP 10 (extension protocol), BEP 11 (PEX),
-BEP 14 (LSD), and the server side of BEP 44 (DHT storage).
+BEP 14 (LSD), BEP 44 (DHT storage) and BEP 46 (mutable torrents).
 .Pp
 The library is designed for embedding: it has no global state and no threads.
 Dependencies are minimal: a C99 compiler, POSIX sockets, and a SHA-1
@@ -23,6 +28,23 @@ implementation.
 On Linux, libbsd is required for
 .Xr queue 3
 macros.
+.Ss Version
+.Fn mbt_version
+returns the version of the library, such as
+.Qq 0.2.0 .
+.In mbt/version.h
+defines
+.Dv MBT_VERSION ,
+the version a program was built against, and its parts
+.Dv MBT_VERSION_MAJOR ,
+.Dv MBT_VERSION_MINOR
+and
+.Dv MBT_VERSION_PATCH .
+The peer id starts with
+.Dv MBT_PEER_ID_PREFIX ,
+for example
+.Qq -MB0200-
+for 0.2.0, as in BEP 20.
 .Ss Architecture
 The central object is
 .Vt struct mbt_session ,

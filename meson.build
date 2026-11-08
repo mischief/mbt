@@ -1,4 +1,4 @@
-project('mbt', 'c', version: '0.1', default_options: ['buildtype=debugoptimized', 'c_std=c17', 'warning_level=3', 'werror=true'], license: 'ISC', meson_version: '>=1.1')
+project('mbt', 'c', version: '0.2.0', default_options: ['buildtype=debugoptimized', 'c_std=c17', 'warning_level=3', 'werror=true'], license: 'ISC', meson_version: '>=1.1')
 
 add_project_arguments('-D_DEFAULT_SOURCE', '-D_GNU_SOURCE', '-fno-omit-frame-pointer', language: 'c')
 
@@ -38,10 +38,20 @@ foreach a : checkargs
   endif
 endforeach
 
+mbt_ver = meson.project_version().split('.')
+assert(mbt_ver.length() == 3 and mbt_ver[0].to_int() < 10 and mbt_ver[1].to_int() < 10 and
+       mbt_ver[2].to_int() < 100, 'the peer id prefix holds versions up to 9.9.99')
+mbt_patch2 = mbt_ver[2].to_int() < 10 ? '0' + mbt_ver[2] : mbt_ver[2]
 configure_file(
   input: 'mbt/version.h.in',
   output: 'version.h',
-  configuration: {'VERSION': meson.project_version()},
+  configuration: {
+    'VERSION': meson.project_version(),
+    'MAJOR': mbt_ver[0],
+    'MINOR': mbt_ver[1],
+    'PATCH': mbt_ver[2],
+    'PEER_ID_PREFIX': '-MB' + mbt_ver[0] + mbt_ver[1] + mbt_patch2 + '-',
+  },
   install: true,
   install_dir: get_option('includedir') / 'mbt',
 )
@@ -151,6 +161,7 @@ bt_src = [
   'net.c',
   'dht.c',
   'ed25519.c',
+  'version.c',
   'sdbuf.c',
   'conn.c',
   'utp.c',

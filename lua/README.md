@@ -102,6 +102,7 @@ removed torrent.
   max_torrents = 4096}` runs a tracker on the
   event loop, over UDP and, if asked, HTTP. `tr:port()`, `tr:http_port()`,
   `tr:peers()`, `tr:torrents()`, `tr:close()`. `<close>` works too.
+- `mbt.version` is the library version, such as `"0.2.0"`.
 - `mbt.now_ms()` is a monotonic clock in milliseconds, for intervals.
 - `mbt.step([ms])` runs one loop iteration and waits at most `ms` (default
   0). Use it in place of `mbt.run` to drive the loop from your own loop.

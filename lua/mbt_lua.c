@@ -28,6 +28,7 @@
 #include "mbt/infohash.h"
 #include "mbt/log.h"
 #include "mbt/magnet.h"
+#include "mbt/mbt.h"
 #include "mbt/metainfo.h"
 #include "mbt/peer.h"
 #include "mbt/picker.h"
@@ -3875,5 +3876,7 @@ luaopen_mbt(lua_State *L)
 	lua_setfield(L, -2, "storage");
 	lua_pushlightuserdata(L, (void *)&empty_list_key);
 	lua_setfield(L, -2, "empty_list");
+	lua_pushstring(L, mbt_version());
+	lua_setfield(L, -2, "version");
 	return 1;
 }

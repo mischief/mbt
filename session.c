@@ -39,6 +39,7 @@
 #include "mbt/storage.h"
 #include "mbt/timers.h"
 #include "backoff.h"
+#include "version.h"
 #include "cleanup.h"
 
 #define TORRENT_FILE_MAX (64 * 1024 * 1024)
@@ -736,8 +737,8 @@ pending_utp_connect_event(struct mbt_conn *c, int err, void *v)
 static void
 session_generate_peer_id(uint8_t *id)
 {
-	/* -MB0001- followed by 12 random bytes */
-	memcpy(id, "-MB0001-", 8);
+	/* The version prefix, then 12 random bytes. */
+	memcpy(id, MBT_PEER_ID_PREFIX, 8);
 	arc4random_buf(id + 8, 12);
 }
 

@@ -264,7 +264,7 @@ peer_send_extension_handshake(struct mbt_peer *p)
 		if (mbt_be_dict_append_number(be, "metadata_size", (int64_t)p->our_metadata_size) < 0) return -ENOMEM;
 	if (p->our_reqq > 0)
 		if (mbt_be_dict_append_number(be, "reqq", p->our_reqq) < 0) return -ENOMEM;
-	if (mbt_be_dict_append_string(be, "v", MBT_VERSION, strlen(MBT_VERSION)) < 0) return -ENOMEM;
+	if (mbt_be_dict_append_string(be, "v", "mbt " MBT_VERSION, strlen("mbt " MBT_VERSION)) < 0) return -ENOMEM;
 	/* BEP 10 "yourip": tell the peer its address as we see it, so it
 	 * can learn its external address (and skip dialing itself). */
 	{

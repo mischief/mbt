@@ -1,4 +1,5 @@
 local mbt = require("mbt")
+assert(mbt.version:match("^%d+%.%d+%.%d+$"), mbt.version)
 
 local tmp = os.tmpname()
 os.remove(tmp)

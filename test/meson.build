@@ -262,3 +262,5 @@ ed25519_test = executable('ed25519_test', 'ed25519_test.c', link_with: [libmbt],
 test('ed25519', ed25519_test)
 dht_items_test = executable('dht_items_test', 'dht_items_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('dht_items', dht_items_test, timeout: 60)
+version_test = executable('version_test', 'version_test.c', link_with: [libmbt], include_directories: mbt_inc)
+test('version', version_test)
