@@ -220,6 +220,18 @@ struct mbt_session_callbacks {
 MBT_API int mbt_session_set_callbacks(struct mbt_session *s, struct mbt_session_callbacks *cb);
 
 /* Rate limiting — 0 = unlimited, adjustable at runtime */
+/* PCP port map state. */
+struct mbt_pcp_status {
+	int enabled;              /* enable_pcp was set and the session listens */
+	char gateway[46];         /* the gateway in use, "" when none was found */
+	int error;                /* -errno from the last gateway search, or 0 */
+	int result;               /* PCP result of the last reply, -1 before one */
+	char external_addr[46];   /* "" until a map works */
+	uint16_t external_port;
+};
+
+MBT_API int mbt_session_pcp_status(struct mbt_session *s, struct mbt_pcp_status *out);
+
 MBT_API void mbt_session_set_upload_rate(struct mbt_session *s, uint64_t bytes_per_sec);
 MBT_API void mbt_session_set_download_rate(struct mbt_session *s, uint64_t bytes_per_sec);
 MBT_API uint64_t mbt_session_upload_rate(struct mbt_session *s);

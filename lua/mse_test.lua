@@ -21,9 +21,10 @@ local function transfer(seed_mode, leech_mode, wait_ms)
 	assert(os.execute("mkdir -p " .. dir))
 	local a = assert(mbt.session{dir = tmp .. "/seed", utp = false,
 	    encryption = seed_mode, timers = {maintain_interval = 1}})
+	local a_port = a:listen_port()
 	local b = assert(mbt.session{dir = dir, utp = false,
 	    encryption = leech_mode, timers = {maintain_interval = 1}})
-	local ok, enc
+	local ok, enc, dial, total
 	mbt.run(function()
 		assert(assert(a:add_torrent_buf(torrent)):wait())
 		local t = assert(b:add_torrent_buf(torrent))
@@ -31,13 +32,18 @@ local function transfer(seed_mode, leech_mode, wait_ms)
 		for _ = 1, wait_ms / 10 do
 			local p = t:peers()[1]
 			enc = p and p.encryption or enc
+			dial = p and p.dial_port or dial
 			if t:complete() then break end
 			mbt.sleep(10)
 		end
 		ok = t:complete()
+		total = t:peer_totals()[1]
 	end)
 	a:close()
 	b:close()
+	-- The seed we dialed: its listen port, and its bytes by address.
+	assert(not ok or dial == a_port, tostring(dial))
+	assert(not ok or (total.port == a_port and total.downloaded >= #payload))
 	return ok, enc
 end
 

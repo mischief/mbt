@@ -199,6 +199,7 @@ struct mbt_session {
 	struct mbt_ev_timer *pcp_retry_timer;
 	const char *pcp_gateway;
 	int enable_pcp;
+	int pcp_err;             /* -errno from the last gateway search, or 0 */
 	char external_addr[INET6_ADDRSTRLEN]; /* our external IP from PCP, empty if unknown */
 	uint16_t external_port;               /* our external TCP port from PCP, 0 if unknown */
 
@@ -324,6 +325,7 @@ session_pcp_start(struct mbt_session *s)
 {
 	if (!s->pcp) {
 		int rv = mbt_pcp_new(&s->pcp, s->ev, s->pcp_gateway);
+		s->pcp_err = rv < 0 ? rv : 0;
 		if (rv < 0) {
 			mbt_log_debug(MBT_LOG_SESSION, "PCP: no gateway (%s), retry in 30s",
 			              strerror(-rv));
@@ -3259,4 +3261,20 @@ uint64_t
 mbt_session_download_rate(struct mbt_session *s)
 {
 	return mbt_ratelimit_rate(s->download_limit);
+}
+
+int
+mbt_session_pcp_status(struct mbt_session *s, struct mbt_pcp_status *out)
+{
+	ASSERT_RETURN(s, -EINVAL);
+	ASSERT_RETURN(out, -EINVAL);
+	memset(out, 0, sizeof(*out));
+	out->enabled = s->enable_pcp;
+	out->error = s->pcp_err;
+	out->result = s->pcp ? mbt_pcp_last_result(s->pcp) : -1;
+	if (s->pcp && mbt_pcp_gateway(s->pcp, out->gateway, sizeof(out->gateway)) < 0)
+		out->gateway[0] = '\0';
+	snprintf(out->external_addr, sizeof(out->external_addr), "%s", s->external_addr);
+	out->external_port = s->external_port;
+	return 0;
 }

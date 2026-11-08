@@ -187,6 +187,8 @@ struct mbt_torrent {
 	uint64_t down_gone;      /* bytes from peers that left */
 	uint64_t up_gone;        /* bytes to peers that left */
 	struct mbt_source_bytes gone_by_source[MBT_SOURCE_COUNT];
+	struct mbt_peer_total gone_peers[MBT_PEER_TOTALS]; /* by address, for peers that left */
+	int gone_peer_count;
 	uint64_t hash_failures;
 	void *source;            /* the .torrent, until the state saves it */
 	size_t source_len;
@@ -218,6 +220,50 @@ static const uint8_t *piece_hash(struct mbt_torrent *t, uint32_t i) {
 	if (!t->pieces_hash || off + 20 > t->pieces_hash_len)
 		return NULL;
 	return t->pieces_hash + off;
+}
+
+/* We reached a dialed peer on conn_port. An incoming one may say its port. */
+static uint16_t
+peer_dial_port(struct mbt_peer *p)
+{
+	return mbt_peer_source(p) != MBT_SOURCE_INCOMING ? mbt_peer_conn_port(p) : mbt_peer_port(p);
+}
+
+/*
+ * Add bytes to the entry for addr and port in list. A new address takes a
+ * free entry, or with evict set the entry with the fewest bytes.
+ */
+static void
+totals_add(struct mbt_peer_total *list, int *n, int max, int evict, const char *addr,
+           uint16_t port, uint64_t down, uint64_t up)
+{
+	struct mbt_peer_total *e = NULL;
+	int fresh = 1;
+
+	for (int i = 0; i < *n && !e; i++)
+		if (list[i].port == port && strcmp(list[i].addr, addr) == 0) {
+			e = &list[i];
+			fresh = 0;
+		}
+	if (!e && *n < max) {
+		e = &list[(*n)++];
+	} else if (!e && evict) {
+		e = &list[0];
+		for (int i = 1; i < *n; i++)
+			if (list[i].downloaded + list[i].uploaded < e->downloaded + e->uploaded)
+				e = &list[i];
+		if (e->downloaded + e->uploaded >= down + up)
+			return;
+	}
+	if (!e)
+		return;
+	if (fresh) {
+		memset(e, 0, sizeof(*e));
+		snprintf(e->addr, sizeof(e->addr), "%s", addr);
+		e->port = port;
+	}
+	e->downloaded += down;
+	e->uploaded += up;
 }
 
 static void torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp);
@@ -1897,6 +1943,10 @@ on_error(struct mbt_peer *p, int err, void *arg)
 	}
 
 	/* Remove peer from list */
+	if (tp->peer && (tp->total_down > 0 || tp->total_up > 0))
+		totals_add(t->gone_peers, &t->gone_peer_count, MBT_PEER_TOTALS, 1,
+		           mbt_peer_addr(tp->peer), peer_dial_port(tp->peer),
+		           tp->total_down, tp->total_up);
 	t->down_gone += tp->total_down;
 	t->up_gone += tp->total_up;
 	t->gone_by_source[tp->source].downloaded += tp->total_down;
@@ -3334,6 +3384,7 @@ mbt_torrent_peer_stats(struct mbt_torrent *t, int idx, struct mbt_peer_stats *ou
 			out->hash_failures = tp->hash_failures;
 			out->score = tp->failures;
 			out->source = mbt_peer_source(tp->peer);
+			out->dial_port = peer_dial_port(tp->peer);
 			out->client_version = mbt_peer_version(tp->peer);
 			out->downloaded = tp->total_down;
 			out->uploaded = tp->total_up;
@@ -3371,4 +3422,22 @@ mbt_picker_rarest_bucket(struct mbt_torrent *t, void *peer, void *ctx)
 		}
 	}
 	return -1;
+}
+
+int
+mbt_torrent_peer_totals(struct mbt_torrent *t, struct mbt_peer_total *out, int max)
+{
+	struct torrent_peer *tp;
+	int n;
+
+	ASSERT_RETURN(t, -EINVAL);
+	ASSERT_RETURN(out || max == 0, -EINVAL);
+	n = t->gone_peer_count < max ? t->gone_peer_count : max;
+	if (n > 0)
+		memcpy(out, t->gone_peers, (size_t)n * sizeof(*out));
+	TAILQ_FOREACH(tp, &t->peers, entry)
+		if (tp->peer && (tp->total_down > 0 || tp->total_up > 0))
+			totals_add(out, &n, max, 0, mbt_peer_addr(tp->peer), peer_dial_port(tp->peer),
+			           tp->total_down, tp->total_up);
+	return n;
 }

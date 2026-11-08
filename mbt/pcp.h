@@ -4,6 +4,7 @@
 
 #include "export.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct mbt_ev;
@@ -27,5 +28,10 @@ MBT_API int mbt_pcp_unmap(struct mbt_pcp *p, uint8_t protocol, uint16_t internal
 /* Get assigned external address (NULL if not yet mapped) */
 MBT_API const char *mbt_pcp_external_addr(struct mbt_pcp *p);
 MBT_API uint16_t mbt_pcp_external_port(struct mbt_pcp *p);
+
+/* The gateway address as text. */
+MBT_API int mbt_pcp_gateway(struct mbt_pcp *p, char *buf, size_t len);
+/* The result code of the last reply: 0 for success, -1 before any reply. */
+MBT_API int mbt_pcp_last_result(struct mbt_pcp *p);
 
 #endif

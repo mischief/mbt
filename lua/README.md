@@ -150,6 +150,9 @@ reference. A session that the collector frees stops its transfers.
   yet supplies its metadata. `.torrent` files are limited to 64 MiB.
 - `s:find(hex)` returns a torrent or nil. `s:torrents()` returns a list.
 - `s:listen_port()`, `s:dht_port()`.
+- `s:pcp_status()` returns the PCP port map: `enabled`, and when known
+  `gateway`, `error` (from the gateway search), `result` (of the last PCP
+  reply, 0 for success), `external_addr` and `external_port`.
 - `s:enable_dht()`, `s:disable_dht()`, `s:enable_lsd()`, `s:disable_lsd()`.
 - `s:dht()` returns a handle on the session's DHT node, with the methods of
   `mbt.dht` below, or `nil, "dht is off"`. Each call returns the same handle.
@@ -193,10 +196,14 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
   `peer_count`, `upload_rate`, `download_rate`, `dir`
   and, after a failure, `error`.
 - `t:peers()` returns a list of tables with `addr`, `client`, `port`,
-  `conn_port`, `choked`, `interested`, `snubbed`, `utp`, `encryption`
+  `conn_port`, `dial_port` (the port to dial it again, nil when unknown),
+  `choked`, `interested`, `snubbed`, `utp`, `encryption`
   (`none`, `mse_plaintext` or `rc4`), `outstanding`,
   `done_pct`, `hash_failures`, `score`, `source`, `downloaded` and
   `uploaded`.
+- `t:peer_totals()` returns a list of tables with `addr`, `port` (the
+  `dial_port`, nil when unknown), `downloaded` and `uploaded`: the connected
+  peers and the last 32 that left, so the bytes stay after a disconnect.
 - `t:files()` returns a list of tables with `path`, `offset` and `length`.
 - `t:trackers()`, `t:add_tracker(url)`, `t:reannounce()`. A tracker from
   `t:add_tracker` gets its first announce from `t:reannounce()` or the next
@@ -259,6 +266,10 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 `mbt.step`.
 
 - `d:port()`, `d:node_count()`.
+- `d:wait_nodes(n, ms [, steady_ms])` waits inside a coroutine until the node
+  knows `n` nodes, or with `steady_ms` until it knows some and the count holds
+  that long, or until `ms` runs out. It returns the node count. Wait like this
+  before a put on a node that just started.
 - `d:bootstrap(addr, port)` sends find_node to a node.
 - `d:nodes()` returns the routing table: a list of tables with `id`, `addr`
   and `port`.

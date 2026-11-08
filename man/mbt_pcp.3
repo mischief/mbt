@@ -8,7 +8,9 @@
 .Nm mbt_pcp_map ,
 .Nm mbt_pcp_unmap ,
 .Nm mbt_pcp_external_addr ,
-.Nm mbt_pcp_external_port
+.Nm mbt_pcp_external_port ,
+.Nm mbt_pcp_gateway ,
+.Nm mbt_pcp_last_result
 .Nd PCP implementation for BitTorrent
 .Sh SYNOPSIS
 .In mbt/pcp.h
@@ -48,6 +50,15 @@ if no active mapping exists.
 .Fn mbt_pcp_external_port "struct mbt_pcp *p"
 returns the external port number currently assigned to the PCP client's
 mapping. Returns 0 if no active mapping exists.
+.Pp
+.Fn mbt_pcp_gateway "struct mbt_pcp *p" "char *buf" "size_t len"
+writes the gateway address in use to
+.Fa buf
+as text.
+.Pp
+.Fn mbt_pcp_last_result "struct mbt_pcp *p"
+returns the result code of the last reply from the gateway: 0 for success,
+an RFC 6887 result code for a refusal, or -1 before any reply.
 .Sh RETURN VALUES
 Functions returning
 .Ft int

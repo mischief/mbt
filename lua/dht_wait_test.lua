@@ -68,6 +68,17 @@ local function check()
 		c:close()
 		wait(function() return closed end, 3000, "close")
 		assert(closed[1] == nil and closed[2] == "dht closed", tostring(closed[2]))
+
+		-- wait_nodes: a count reached, a steady count, or the time runs out.
+		local x <close> = assert(mbt.dht{port = 0})
+		local y <close> = assert(mbt.dht{port = 0})
+		local t0 = mbt.now_ms()
+		assert(x:wait_nodes(1, 200) == 0 and mbt.now_ms() - t0 >= 200)
+		assert(x:bootstrap("127.0.0.1", y:port()))
+		assert(x:wait_nodes(1, 3000) >= 1)
+		t0 = mbt.now_ms()
+		assert(x:wait_nodes(16, 5000, 200) >= 1 and mbt.now_ms() - t0 < 2000)
+		assert(not pcall(x.wait_nodes, x, "1", 10))
 	end)
 end
 

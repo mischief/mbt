@@ -98,6 +98,10 @@ local function check()
 	s3:disable_lsd()
 	s3:close()
 
+	-- pcp_status with PCP off.
+	local ps = assert(mbt.session{port = 0}):pcp_status()
+	assert(ps.enabled == false and ps.gateway == nil and ps.result == nil)
+
 	-- node_timeout_ms: a negative value is an error.
 	assert(not pcall(mbt.dht, {port = 0, node_timeout_ms = -1}))
 	local n = assert(mbt.dht{port = 0, node_timeout_ms = 200})

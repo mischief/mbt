@@ -14,6 +14,7 @@
 
 #include "mbt/event.h"
 #include "mbt/pcp.h"
+#include "mbt/session.h"
 
 struct mbt_ev_io;
 struct mbt_ev_timer;
@@ -114,10 +115,39 @@ int main(void)
 	struct mbt_ev_io *sio;
 	mbt_ev_io_new(ev, &sio, sfd, MBT_EV_READ, stub_server_cb, NULL);
 
+	/* A session reports its map. This runs first: the client part stops the loop. */
+	struct mbt_session_config scfg = {.ev = ev, .disable_utp = 1, .listen_port = 0,
+	    .enable_pcp = 1, .pcp_gateway = "127.0.0.1"};
+	struct mbt_pcp_status ps;
+	struct mbt_session *s;
+
+	assert(mbt_session_new(&s, &scfg) == 0);
+	mbt_session_disable_dht(s);
+	mbt_session_disable_lsd(s);
+	for (int i = 0; i < 300; i++) {
+		assert(mbt_session_pcp_status(s, &ps) == 0);
+		if (ps.external_port != 0)
+			break;
+		mbt_ev_step(ev, 10);
+	}
+	assert(ps.enabled && ps.error == 0 && ps.result == 0);
+	assert(strcmp(ps.gateway, "127.0.0.1") == 0);
+	assert(strcmp(ps.external_addr, "203.0.113.42") == 0);
+	assert(ps.external_port == mbt_session_listen_port(s) + 1000);
+	mbt_session_free(s);
+	scfg.enable_pcp = 0;
+	assert(mbt_session_new(&s, &scfg) == 0);
+	assert(mbt_session_pcp_status(s, &ps) == 0 && !ps.enabled && ps.result == -1);
+	mbt_session_free(s);
+	server_request_count = 0;
+
 	/* Create PCP client pointing at localhost */
 	struct mbt_pcp *pcp;
 	rv = mbt_pcp_new(&pcp, ev, "127.0.0.1");
 	assert(rv == 0);
+	char gw[64];
+	assert(mbt_pcp_gateway(pcp, gw, sizeof(gw)) == 0 && strcmp(gw, "127.0.0.1") == 0);
+	assert(mbt_pcp_last_result(pcp) == -1);
 
 	/* Request TCP mapping for port 6881 */
 	rv = mbt_pcp_map(pcp, 6 /* TCP */, 6881, 2, on_mapped, NULL);
@@ -133,6 +163,8 @@ int main(void)
 	assert(server_request_count >= 2);
 	assert(strcmp(got_addr, "203.0.113.42") == 0);
 	assert(got_port == 7881); /* 6881 + 1000 */
+	assert(mbt_pcp_last_result(pcp) == 0);
+
 
 	fprintf(stderr, "pcp_test: PASS (refresh verified, %d requests)\n", server_request_count);
 

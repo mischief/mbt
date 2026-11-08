@@ -142,12 +142,27 @@ main(void)
 	mbt_session_bytes_by_source(seed, b);
 	only_source(b, MBT_SOURCE_INCOMING, mbt_torrent_bytes_downloaded(st), up);
 
-	/* The seed leaves. The leecher keeps its totals. */
+	/* By address: the leecher dialed the seed's port, the seed knows the leecher's. */
+	struct mbt_peer_total tot[4];
+	struct mbt_peer_stats ps;
+	uint16_t seed_port = mbt_session_listen_port(seed);
+
+	assert(mbt_torrent_peer_stats(lt, 0, &ps) == 0 && ps.dial_port == seed_port);
+	assert(mbt_torrent_peer_stats(st, 0, &ps) == 0 && ps.dial_port == mbt_session_listen_port(leech));
+	assert(mbt_torrent_peer_totals(lt, tot, 4) == 1);
+	assert(strcmp(tot[0].addr, "127.0.0.1") == 0 && tot[0].port == seed_port);
+	assert(tot[0].downloaded == down);
+	assert(mbt_torrent_peer_totals(st, tot, 4) == 1 && tot[0].uploaded == up);
+
+	/* The seed leaves. The leecher keeps its totals, also by address. */
 	mbt_session_free(seed);
 	for (int i = 0; i < WAIT_STEPS && mbt_torrent_peer_count(lt) > 0; i++)
 		mbt_ev_step(ev, 10);
 	assert(mbt_torrent_peer_count(lt) == 0);
 	assert(mbt_torrent_bytes_downloaded(lt) == down);
+	assert(mbt_torrent_peer_totals(lt, tot, 4) == 1);
+	assert(tot[0].port == seed_port && tot[0].downloaded == down);
+	assert(mbt_torrent_peer_totals(lt, tot, 0) == 0);
 	assert(mbt_torrent_hash_failures(lt) == fails);
 	mbt_torrent_bytes_by_source(lt, b);
 	only_source(b, MBT_SOURCE_DHT, down, mbt_torrent_bytes_uploaded(lt));

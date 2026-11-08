@@ -67,6 +67,7 @@ struct mbt_pcp {
 	/* Retransmit state */
 	struct mbt_backoff retransmit;
 	int awaiting_response;
+	int last_result;           /* PCP result of the last reply, -1 before one */
 
 	mbt_pcp_cb cb;
 	void *cb_arg;
@@ -153,6 +154,7 @@ pcp_recv(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 
 	/* Validate nonce */
 	if (memcmp(pkt + 24, p->nonce, 12) != 0) return;
+	p->last_result = result;
 
 	if (result != PCP_RESULT_SUCCESS) {
 		mbt_log_warn(MBT_LOG_SESSION, "PCP MAP failed: result=%d", result);
@@ -229,6 +231,7 @@ mbt_pcp_new(struct mbt_pcp **out, struct mbt_ev *ev, const char *gateway)
 	if (!p) return -ENOMEM;
 	p->ev = ev;
 	mbt_backoff_init(&p->retransmit, PCP_IRT_USEC, PCP_MRT_USEC, 200, 10);
+	p->last_result = -1;
 
 	/* Determine gateway address */
 	if (gateway && inet_pton(AF_INET6, gateway, &((struct sockaddr_in6 *)&p->gateway)->sin6_addr) > 0) {
@@ -369,3 +372,21 @@ mbt_pcp_unmap(struct mbt_pcp *p, uint8_t protocol, uint16_t internal_port)
 
 const char *mbt_pcp_external_addr(struct mbt_pcp *p) { return p->external_addr[0] ? p->external_addr : NULL; }
 uint16_t mbt_pcp_external_port(struct mbt_pcp *p) { return p->external_port; }
+
+int
+mbt_pcp_gateway(struct mbt_pcp *p, char *buf, size_t len)
+{
+	const void *a = p->gateway.ss_family == AF_INET6 ?
+	    (const void *)&((const struct sockaddr_in6 *)&p->gateway)->sin6_addr :
+	    (const void *)&((const struct sockaddr_in *)&p->gateway)->sin_addr;
+
+	if (inet_ntop(p->gateway.ss_family, a, buf, (socklen_t)len) == NULL)
+		return -errno;
+	return 0;
+}
+
+int
+mbt_pcp_last_result(struct mbt_pcp *p)
+{
+	return p->last_result;
+}

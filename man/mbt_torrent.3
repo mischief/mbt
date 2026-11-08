@@ -42,7 +42,8 @@
 .Nm mbt_torrent_set_download_rate ,
 .Nm mbt_torrent_upload_rate ,
 .Nm mbt_torrent_download_rate ,
-.Nm mbt_torrent_peer_stats
+.Nm mbt_torrent_peer_stats ,
+.Nm mbt_torrent_peer_totals
 .Nd torrent lifecycle, piece management, and per-peer statistics
 .Sh SYNOPSIS
 .In mbt/torrent.h
@@ -121,6 +122,8 @@
 .Fn mbt_torrent_download_rate "struct mbt_torrent *t"
 .Ft int
 .Fn mbt_torrent_peer_stats "struct mbt_torrent *t" "int idx" "struct mbt_peer_stats *out"
+.Ft int
+.Fn mbt_torrent_peer_totals "struct mbt_torrent *t" "struct mbt_peer_total *out" "int max"
 .Ft uint64_t
 .Fn mbt_torrent_bytes_uploaded "struct mbt_torrent *t"
 .Ft uint64_t
@@ -191,6 +194,37 @@ Peers that left stay in the totals.
 A peer that connects to us has the source
 .Dv MBT_SOURCE_INCOMING .
 Web seed bytes are not in the totals.
+.Pp
+.Fn mbt_torrent_peer_stats
+fills
+.Fa out
+for the connected peer at
+.Fa idx ,
+from 0, and returns -1 past the last one.
+.Va port
+is the listen port the peer sent, or 0.
+.Va conn_port
+is the remote port of the connection.
+.Va dial_port
+is the port to dial the peer again, or 0 when unknown:
+.Va conn_port
+for a peer we dialed, and
+.Va port
+for a peer that dialed us.
+.Pp
+.Fn mbt_torrent_peer_totals
+fills up to
+.Fa max
+entries of
+.Fa out
+with the bytes by peer address and
+.Va dial_port ,
+and returns how many.
+It covers the connected peers and up to
+.Dv MBT_PEER_TOTALS
+peers that left.
+When a new address has no room, the one with the fewest bytes goes.
+A peer that comes back adds to its entry.
 .Pp
 .Fn mbt_torrent_piece_map
 fills an output array with per-piece state:

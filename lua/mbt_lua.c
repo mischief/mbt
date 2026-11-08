@@ -1301,6 +1301,31 @@ l_session_dht_port(lua_State *L)
 	return 1;
 }
 
+/*
+ * s:pcp_status(): the port map, as {enabled, gateway, error, result,
+ * external_addr, external_port}. Unknown fields are nil.
+ */
+static int
+l_session_pcp_status(lua_State *L)
+{
+	struct mbt_pcp_status ps;
+
+	mbt_session_pcp_status(check_session(L, 1)->s, &ps);
+	lua_createtable(L, 0, 6);
+	SET_BOOL("enabled", ps.enabled);
+	if (ps.gateway[0] != '\0')
+		SET_STR("gateway", ps.gateway);
+	if (ps.error != 0)
+		SET_STR("error", strerror(-ps.error));
+	if (ps.result >= 0)
+		SET_INT("result", ps.result);
+	if (ps.external_addr[0] != '\0')
+		SET_STR("external_addr", ps.external_addr);
+	if (ps.external_port != 0)
+		SET_INT("external_port", ps.external_port);
+	return 1;
+}
+
 static int
 l_session_enable_dht(lua_State *L)
 {
@@ -1749,6 +1774,8 @@ l_peers(lua_State *L)
 		SET_STR("client", ps.client_version);
 		SET_INT("port", ps.port);
 		SET_INT("conn_port", ps.conn_port);
+		if (ps.dial_port > 0)
+			SET_INT("dial_port", ps.dial_port);
 		SET_BOOL("choked", ps.choked);
 		SET_BOOL("interested", ps.interested);
 		SET_BOOL("snubbed", ps.snubbed);
@@ -1763,6 +1790,28 @@ l_peers(lua_State *L)
 		SET_INT("downloaded", ps.downloaded);
 		SET_INT("uploaded", ps.uploaded);
 		lua_rawseti(L, -2, out++);
+	}
+	return 1;
+}
+
+/* t:peer_totals(): bytes by peer address, with the last peers that left. */
+static int
+l_peer_totals(lua_State *L)
+{
+	struct mbt_torrent *t = check_torrent(L, 1, NULL);
+	int max = MBT_PEER_TOTALS + mbt_torrent_peer_count(t);
+	struct mbt_peer_total *tot = lua_newuserdatauv(L, (size_t)max * sizeof(*tot), 0);
+	int n = mbt_torrent_peer_totals(t, tot, max);
+
+	lua_createtable(L, n > 0 ? n : 0, 0);
+	for (int i = 0; i < n; i++) {
+		lua_createtable(L, 0, 4);
+		SET_STR("addr", tot[i].addr);
+		if (tot[i].port > 0)
+			SET_INT("port", tot[i].port);
+		SET_INT("downloaded", tot[i].downloaded);
+		SET_INT("uploaded", tot[i].uploaded);
+		lua_rawseti(L, -2, i + 1);
 	}
 	return 1;
 }
@@ -3926,6 +3975,7 @@ static const luaL_Reg session_methods[] = {
     {"torrents", l_torrents},
     {"listen_port", l_session_listen_port},
     {"dht_port", l_session_dht_port},
+    {"pcp_status", l_session_pcp_status},
     {"dht_bootstrap", l_session_dht_bootstrap},
     {"enable_dht", l_session_enable_dht},
     {"dht", l_session_dht},
@@ -3960,6 +4010,7 @@ static const luaL_Reg torrent_methods[] = {
     {"stats", l_stats},
     {"peers", l_peers},
     {"files", l_files},
+    {"peer_totals", l_peer_totals},
     {"trackers", l_trackers},
     {"tracker_status", l_tracker_status},
     {"add_tracker", l_add_tracker},
@@ -4094,6 +4145,46 @@ ctx_gc(lua_State *L)
 
 int luaopen_mbt(lua_State *L);
 
+/*
+ * d:wait_nodes(n, ms [, steady_ms]): wait inside a coroutine until the node
+ * knows n nodes, or with steady_ms until it knows some and that count holds
+ * for steady_ms, or until ms runs out. Returns the node count.
+ */
+static const char wait_nodes_src[] =
+    "local mbt = ...\n"
+    "return function(d, n, ms, steady_ms)\n"
+    "\tassert(math.type(n) == 'integer' and math.type(ms) == 'integer',\n"
+    "\t    'wait_nodes: n and ms must be integers')\n"
+    "\tlocal start = mbt.now_ms()\n"
+    "\tlocal last, since = -1, start\n"
+    "\twhile mbt.now_ms() - start < ms do\n"
+    "\t\tlocal c = d:node_count()\n"
+    "\t\tif c >= n then return c end\n"
+    "\t\tif c ~= last then\n"
+    "\t\t\tlast, since = c, mbt.now_ms()\n"
+    "\t\telseif steady_ms and c > 0 and mbt.now_ms() - since >= steady_ms then\n"
+    "\t\t\treturn c\n"
+    "\t\tend\n"
+    "\t\tmbt.sleep(50)\n"
+    "\tend\n"
+    "\treturn d:node_count()\n"
+    "end\n";
+
+/* Add d:wait_nodes to the dht methods. The module table is on the top. */
+static void
+add_wait_nodes(lua_State *L)
+{
+	if (luaL_loadbuffer(L, wait_nodes_src, sizeof(wait_nodes_src) - 1, "=mbt.wait_nodes") != LUA_OK)
+		lua_error(L);
+	lua_pushvalue(L, -2);
+	lua_call(L, 1, 1);
+	luaL_getmetatable(L, DHT_META);
+	lua_getfield(L, -1, "__index");
+	lua_pushvalue(L, -3);
+	lua_setfield(L, -2, "wait_nodes");
+	lua_pop(L, 3);
+}
+
 int
 luaopen_mbt(lua_State *L)
 {
@@ -4192,5 +4283,6 @@ luaopen_mbt(lua_State *L)
 	lua_setfield(L, -2, "errno");
 	lua_pushstring(L, mbt_version());
 	lua_setfield(L, -2, "version");
+	add_wait_nodes(L);
 	return 1;
 }

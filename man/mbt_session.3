@@ -33,6 +33,7 @@
 .Nm mbt_session_disable_dht ,
 .Nm mbt_session_dht_bootstrap ,
 .Nm mbt_session_dht_get_peers ,
+.Nm mbt_session_pcp_status ,
 .Nm mbt_session_enable_lsd ,
 .Nm mbt_session_disable_lsd ,
 .Nm mbt_session_add_peer ,
@@ -109,6 +110,8 @@
 .Fn mbt_session_dht_bootstrap "struct mbt_session *s" "const char *addr" "uint16_t port"
 .Ft void
 .Fn mbt_session_dht_get_peers "struct mbt_session *s" "struct mbt_infohash *ih"
+.Ft int
+.Fn mbt_session_pcp_status "struct mbt_session *s" "struct mbt_pcp_status *out"
 .Ft int
 .Fn mbt_session_enable_lsd "struct mbt_session *s"
 .Ft void
@@ -336,6 +339,25 @@ fills
 with the number of torrents, the routing table size of the DHT node or \-1
 with DHT off, the LSD packets from other clients, the peers in them for our
 torrents, and the byte totals.
+.Sh PORT MAPPING
+With
+.Fa enable_pcp
+set, the session maps its listen port through PCP and announces the map.
+.Fn mbt_session_pcp_status
+fills a
+.Vt struct mbt_pcp_status :
+.Fa enabled ,
+the
+.Fa gateway
+in use or an empty string, the
+.Fa error
+of the last gateway search as a negative errno or 0, the PCP
+.Fa result
+of the last reply or -1 before one, and the
+.Fa external_addr
+and
+.Fa external_port
+of the map, empty and 0 until a map works.
 .Sh DHT BOOTSTRAP
 .Fn mbt_session_enable_dht
 contacts a default node, unless

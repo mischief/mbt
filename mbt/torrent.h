@@ -171,7 +171,8 @@ struct mbt_peer_stats {
 	const char *addr;
 	const char *client_version; /* BEP 10 "v", NULL if unknown (points into peer) */
 	uint16_t port;       /* listen port from BEP 10 "p", 0 if unknown */
-	uint16_t conn_port;  /* ephemeral TCP source port, always set */
+	uint16_t conn_port;  /* remote port of the connection, always set */
+	uint16_t dial_port;  /* port to dial this peer again, 0 if unknown */
 	int choked;       /* we are choked by them */
 	int interested;   /* we are interested */
 	int snubbed;
@@ -187,5 +188,16 @@ struct mbt_peer_stats {
 };
 
 MBT_API int mbt_torrent_peer_stats(struct mbt_torrent *t, int idx, struct mbt_peer_stats *out);
+
+/* Bytes by peer address, for connected peers and the last ones that left. */
+#define MBT_PEER_TOTALS 32
+struct mbt_peer_total {
+	char addr[46];
+	uint16_t port;        /* dial_port, 0 if unknown */
+	uint64_t downloaded;
+	uint64_t uploaded;
+};
+
+MBT_API int mbt_torrent_peer_totals(struct mbt_torrent *t, struct mbt_peer_total *out, int max);
 
 #endif
