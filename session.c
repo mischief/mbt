@@ -163,6 +163,8 @@ struct mbt_session {
 	int stops_pending;
 	int adding_fallbacks;
 	int dht_no_bootstrap;
+	int dht_session_lookups;   /* 0 = from the node */
+	int dht_running;           /* lookups of ours in flight */
 	uint64_t down_gone;       /* totals of removed torrents */
 	uint64_t up_gone;
 	struct mbt_source_bytes gone_by_source[MBT_SOURCE_COUNT];
@@ -1228,6 +1230,10 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 		free(s);
 		return -EINVAL;
 	}
+	if (cfg->dht_session_lookups < 0) {
+		free(s);
+		return -EINVAL;
+	}
 
 	s->ev = cfg->ev;
 	s->default_storage = mbt_storage_ref(cfg->default_storage);
@@ -1282,6 +1288,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	s->http_free = cfg->http_free;
 	s->dht_cfg = cfg->dht;
 	s->dht_no_bootstrap = cfg->dht_no_bootstrap;
+	s->dht_session_lookups = cfg->dht_session_lookups;
 
 	STAILQ_INIT(&s->torrents);
 	s->lsd_cursor = -1;
@@ -1617,6 +1624,7 @@ dht_done_cb(void *arg)
 				st->last_dht_announce = time(NULL);
 		}
 	}
+	s->dht_running--;
 	LIST_REMOVE(ctx, entry);
 	mbt_infohash_unref(ctx->ih);
 	free(ctx);
@@ -1631,6 +1639,7 @@ session_dht_close(struct mbt_session *s)
 
 	mbt_dht_free(s->dht);
 	s->dht = NULL;
+	s->dht_running = 0;
 	while ((ctx = LIST_FIRST(&s->dht_lookups)) != NULL) {
 		LIST_REMOVE(ctx, entry);
 		mbt_infohash_unref(ctx->ih);
@@ -1650,7 +1659,10 @@ session_dht_start(struct mbt_session *s, struct mbt_infohash *ih, int announce)
 	ctx->ih = mbt_infohash_ref(ih);
 	ctx->announce = announce;
 	LIST_INSERT_HEAD(&s->dht_lookups, ctx, entry);
+	/* The lookup can end inside the call, with no nodes to ask. */
+	s->dht_running++;
 	if ((rv = mbt_dht_get_peers(s->dht, ih, dht_peers_cb, dht_done_cb, ctx)) < 0) {
+		s->dht_running--;
 		LIST_REMOVE(ctx, entry);
 		mbt_infohash_unref(ctx->ih);
 		free(ctx);
@@ -1676,6 +1688,17 @@ session_dht_next(struct mbt_session *s)
 
 #define DHT_BUSY_RETRY_USEC 1000000ULL
 
+/* The rest of the slots stay free for searches and publishes from the user. */
+static int
+session_dht_share(struct mbt_session *s)
+{
+	int max = mbt_dht_max_lookups(s->dht);
+
+	if (s->dht_session_lookups > 0)
+		return s->dht_session_lookups < max ? s->dht_session_lookups : max;
+	return max < 2 ? max : max - (max / 4 > 1 ? max / 4 : 1);
+}
+
 /* Start queued lookups. The node has a few slots, and a session can hold many torrents. */
 static void
 session_dht_pump_cb(struct mbt_ev_timer *timer, void *v)
@@ -1683,7 +1706,9 @@ session_dht_pump_cb(struct mbt_ev_timer *timer, void *v)
 	struct mbt_session *s = v;
 	struct session_torrent *st;
 
-	while (s->dht && (st = session_dht_next(s)) != NULL) {
+	/* dht_done_cb starts the pump again. */
+	while (s->dht && s->dht_running < session_dht_share(s) &&
+	       (st = session_dht_next(s)) != NULL) {
 		int announce = (st->dht_want & DHT_WANT_ANNOUNCE) != 0;
 		int rv = session_dht_start(s, st->ih, announce);
 
@@ -1852,10 +1877,11 @@ mbt_session_dht_bootstrap(struct mbt_session *s, const char *addr, uint16_t port
 	if (rv < 0)
 		return rv;
 
-	/* Trigger lookups for all existing torrents (new node may help) */
+	/* A new node can find peers for downloads. Seeds announce from the maintain pass. */
 	struct session_torrent *st;
 	STAILQ_FOREACH(st, &s->torrents, next)
-		mbt_session_dht_get_peers(s, st->ih);
+		if (!mbt_torrent_complete(st->torrent))
+			mbt_session_dht_get_peers(s, st->ih);
 
 	return 0;
 }
@@ -1919,10 +1945,12 @@ mbt_session_dht_get_peers(struct mbt_session *s, struct mbt_infohash *ih)
 	struct session_torrent *st;
 
 	if (!s->dht) return;
-	if ((st = session_find(s, ih)) != NULL)
-		session_dht_request(s, st, DHT_WANT_PEERS);
-	else
+	if ((st = session_find(s, ih)) != NULL) {
+		if (!mbt_torrent_is_private(st->torrent))
+			session_dht_request(s, st, DHT_WANT_PEERS);
+	} else {
 		(void)session_dht_start(s, ih, 0);
+	}
 }
 
 /* --- Tracker callbacks --- */

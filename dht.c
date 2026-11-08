@@ -2373,6 +2373,12 @@ mbt_dht_port(struct mbt_dht *d)
 	return mbt_udp_mux_port(d->mux);
 }
 
+int
+mbt_dht_max_lookups(struct mbt_dht *d)
+{
+	return d->lookup_max;
+}
+
 /* --- BEP 44 --- */
 
 static struct dht_item *

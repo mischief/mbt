@@ -16,6 +16,7 @@
 .Nm mbt_dht_immutable_target ,
 .Nm mbt_dht_mutable_target ,
 .Nm mbt_dht_port ,
+.Nm mbt_dht_max_lookups ,
 .Nm mbt_dht_get_immutable ,
 .Nm mbt_dht_put_immutable ,
 .Nm mbt_dht_get_mutable ,
@@ -41,6 +42,8 @@
 .Fn mbt_dht_node_count "struct mbt_dht *d"
 .Ft uint16_t
 .Fn mbt_dht_port "struct mbt_dht *d"
+.Ft int
+.Fn mbt_dht_max_lookups "struct mbt_dht *d"
 .Ft int
 .Fn mbt_dht_get_immutable "struct mbt_dht *d" "const uint8_t target[20]" "mbt_dht_item_cb cb" "void *arg"
 .Ft int
@@ -89,6 +92,8 @@ limits queries per second, by default 50.
 sets how many lookups run at once, by default 8 and at most 256, about 13 KB
 each.
 Each get_peers, search and publish takes one.
+.Fn mbt_dht_max_lookups
+returns that limit.
 .Fa verify
 checks signatures of mutable items, and without it the node checks the
 ed25519 signature itself.

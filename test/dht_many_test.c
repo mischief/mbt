@@ -13,6 +13,7 @@
 #include "mbt/be.h"
 #include "mbt/dht.h"
 #include "mbt/event.h"
+#include "mbt/infohash.h"
 #include "mbt/metainfo.h"
 #include "mbt/peerdb.h"
 #include "mbt/session.h"
@@ -24,6 +25,7 @@
 #define PACE_RATE 20             /* queries per second, slow enough to fill the queue */
 #define PRIORITY_WAIT_SEC 5
 #define BUSY_TORRENTS 4
+#define SHARE_TORRENTS 40
 
 static char tmpdir[] = "/tmp/mbt_dhtmany_XXXXXX";
 static struct mbt_ev *ev;
@@ -214,6 +216,131 @@ test_busy_slots(uint16_t silent, struct mbt_storage *st)
 	mbt_dht_free(node);
 }
 
+/* A torrent from a new file, with no data or with its file as data. */
+static struct mbt_torrent *
+boot_torrent(struct mbt_session *s, const char *name, int priv, struct mbt_storage_memory *m)
+{
+	struct mbt_add_torrent_cfg ac = {.storage = m ? mbt_storage_memory_storage(m) : NULL};
+	struct mbt_metainfo *mi;
+	struct mbt_torrent *t;
+	unsigned char *enc;
+	char path[300];
+	size_t len;
+	FILE *fp;
+
+	snprintf(path, sizeof(path), "%s/%s", tmpdir, name);
+	fp = fopen(path, "wb");
+	assert(fp);
+	fputs(name, fp);
+	fclose(fp);
+	assert(mbt_metainfo_new(&mi) == 0);
+	assert(mbt_metainfo_set_content(mi, path, 16384) == 0);
+	mbt_metainfo_set_private(mi, priv);
+	assert(mbt_metainfo_encode(mi, &enc, &len) == 0);
+	mbt_metainfo_free(mi);
+	assert(mbt_session_add_torrent_buf(s, enc, len, &ac, &t) == 0);
+	free(enc);
+	return t;
+}
+
+/* A bootstrap looks up downloads only: not seeds, and never a private torrent. */
+static void
+test_bootstrap_lookups(struct mbt_storage *st)
+{
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
+	    .default_storage = st, .dht = {.send_rate = 1000},
+	    .timers = {.maintain_interval = 3600}};
+	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
+	struct sockaddr_in sin = {.sin_family = AF_INET};
+	socklen_t slen = sizeof(sin);
+	struct mbt_torrent *want, *priv, *seed;
+	struct mbt_session *s;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	int saw_want = 0, saw_priv = 0, saw_seed = 0;
+	uint8_t buf[2048];
+
+	sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0 && bind(fd, (struct sockaddr *)&sin, sizeof(sin)) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sin, &slen) == 0);
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_enable_dht_local(s) == 0);
+	want = boot_torrent(s, "boot-want", 0, m1);
+	priv = boot_torrent(s, "boot-priv", 1, m2);
+	seed = boot_torrent(s, "boot-seed", 0, NULL);
+	for (int i = 0; i < 100 && !mbt_torrent_complete(seed); i++)
+		mbt_ev_step(ev, 10);
+	assert(mbt_torrent_complete(seed) && !mbt_torrent_complete(want));
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", ntohs(sin.sin_port)) == 0);
+	for (int i = 0; i < 100; i++) {
+		ssize_t n;
+
+		mbt_ev_step(ev, 10);
+		while ((n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
+			saw_want |= memmem(buf, n, mbt_torrent_infohash(want)->hash_sha1, 20) != NULL;
+			saw_priv |= memmem(buf, n, mbt_torrent_infohash(priv)->hash_sha1, 20) != NULL;
+			saw_seed |= memmem(buf, n, mbt_torrent_infohash(seed)->hash_sha1, 20) != NULL;
+		}
+	}
+	assert(saw_want);
+	assert(!saw_priv);
+	assert(!saw_seed);
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(m1);
+	mbt_storage_memory_destroy(m2);
+	close(fd);
+}
+
+/* The session's queue must leave slots free for searches from the user. */
+static void
+test_user_share(uint16_t silent, struct mbt_storage *st)
+{
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
+	    .default_storage = st, .dht = {.send_rate = 1000, .max_lookups = 4},
+	    .timers = {.maintain_interval = 1}};
+	struct mbt_dht *node;
+	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000};
+	struct mbt_session *s;
+	struct hog user = {0};
+	uint8_t key[32] = {2};
+	int busy = 0, runs = 0, idle = 0;
+	time_t end;
+
+	assert(mbt_dht_new(&node, &ncfg) == 0);
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_enable_dht_local(s) == 0);
+	assert(mbt_dht_max_lookups(mbt_session_dht(s)) == 4);
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", mbt_dht_port(node)) == 0);
+	assert(mbt_session_dht_bootstrap(s, "127.0.0.1", silent) == 0);
+	for (int i = 0; i < 50; i++)
+		mbt_ev_step(ev, 10);
+	for (int i = 0; i < SHARE_TORRENTS; i++)
+		add_torrent(s, 100 + i);
+
+	end = time(NULL) + 6;
+	while (time(NULL) < end) {
+		/* The pump must get the free slot first, as it does between user calls. */
+		if (!user.busy && ++idle > 20) {
+			idle = 0;
+			int rv = mbt_dht_search_mutable(mbt_session_dht(s), key, NULL, 0, NULL,
+			                                hog_done, &user);
+
+			if (rv == 0) {
+				user.busy = 1;
+				runs++;
+			} else {
+				busy++;
+			}
+		}
+		mbt_ev_step(ev, 10);
+	}
+	assert(busy == 0);
+	assert(runs > 1);
+	mbt_session_free(s);
+	mbt_dht_free(node);
+}
+
 /* Seeds at a low query rate must not hold back a download. */
 static void
 test_download_first(struct mbt_dht *probe, uint16_t port, struct mbt_storage *st)
@@ -311,6 +438,8 @@ main(void)
 	mbt_session_free(s);
 	test_download_first(probe, mbt_dht_port(node), st);
 	test_busy_slots(silent_port(), st);
+	test_user_share(silent_port(), st);
+	test_bootstrap_lookups(st);
 	mbt_storage_unref(st);
 	mbt_dht_free(probe);
 	mbt_dht_free(node);

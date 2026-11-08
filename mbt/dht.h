@@ -82,6 +82,9 @@ MBT_API int mbt_dht_node_count(struct mbt_dht *d);
 /* Port the DHT is listening on (useful with port=0) */
 MBT_API uint16_t mbt_dht_port(struct mbt_dht *d);
 
+/* Lookups at once: the max_lookups config, or the default. */
+MBT_API int mbt_dht_max_lookups(struct mbt_dht *d);
+
 /* --- BEP 44: Arbitrary data storage --- */
 
 /* Callback: called when a BEP 44 get completes */

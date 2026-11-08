@@ -63,6 +63,8 @@ removed torrent.
   - `dht_max_lookups`: lookups at once in the session's DHT node, up to 256
     (default 8). The session's torrents share them with `s:dht()` calls, and
     wait for a free one.
+  - `dht_session_lookups`: lookups the session's torrents run at once (default
+    3/4 of `dht_max_lookups`). The rest stay free for `s:dht()` calls.
   - `announce_rate`: torrents announced to their trackers per second (default 20). More wait in a queue, new torrents first.
   - `picker`: `"rarest"` (default), `"random"` or `"sequential"`.
   - `upload_rate`, `download_rate`: bytes per second, 0 for no limit.

@@ -336,6 +336,15 @@ is set in
 .Vt struct mbt_session_config .
 Then use
 .Fn mbt_session_dht_bootstrap .
+It starts a peer lookup for each incomplete torrent.
+.Pp
+The session runs at most
+.Fa dht_session_lookups
+lookups of its own at once, by default 3/4 of the node's
+.Fa max_lookups .
+The other slots stay free for calls to the node from
+.Fn mbt_session_dht .
+More torrents wait in a queue, downloads first.
 .Sh RETURN VALUES
 Functions returning
 .Ft int

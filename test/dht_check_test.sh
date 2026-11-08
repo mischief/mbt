@@ -38,6 +38,7 @@ case $OUT in
 *"checked 3: peers 2, no peers 1, no reply 0, node stores 2") ;;
 *) fail "list summary: $OUT" ;;
 esac
+OUT=$("$CHECK" "localhost:$PORT" "$A") || fail "host name: $OUT"
 
 "$CHECK" "127.0.0.1:$PORT" nothex 2>/dev/null
 [ $? -eq 2 ] || fail "bad hash status"
@@ -47,4 +48,13 @@ case $OUT in
 "checked 1: peers 0, no peers 0, no reply 1") ;;
 *) fail "dead node summary: $OUT" ;;
 esac
+# A node that does not answer the first queries ends the run.
+ERR=$(timeout 8 "$CHECK" -j 1 -f "$LIST" "127.0.0.1:$PORT" 2>&1)
+[ $? -eq 1 ] || fail "dead node list status: $ERR"
+case $ERR in
+*"no reply") ;;
+*) fail "dead node list: $ERR" ;;
+esac
+"$CHECK" nosuch.invalid:1 "$A" 2>/dev/null
+[ $? -eq 2 ] || fail "bad host status"
 echo "dht_check: ok"

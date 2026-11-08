@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: ISC
 /*
  * mbt-dht-check: ask one DHT node about a list of infohashes, and count them.
- * The tool talks to that node alone. It joins no network.
+ * The tool talks to that node alone. It joins no network. It stops if the
+ * node gives no reply to the first queries.
  * Exit status: 0 if the node has peers for all, 1 if not, 2 for a usage error.
  */
 #include <errno.h>
+#include <netdb.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "mbt/be.h"
@@ -57,11 +60,13 @@ static int verbose;
 static size_t finished;
 static long long stored = -1;
 static int stored_done;
+static size_t answers, silences;  /* replies and timeouts, for a node that is down */
+static char host_ip[NI_MAXHOST];
 
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: mbt-dht-check [-a port] [-f file] [-j window] [-v] addr:port "
+	fprintf(stderr, "usage: mbt-dht-check [-a port] [-f file] [-j window] [-v] host:port "
 	        "[infohash ...]\n"
 	        "  -a port    announce this peer port, then check that it took\n"
 	        "  -f file    read infohashes from file, one per line, - for stdin\n"
@@ -152,6 +157,10 @@ query_done(struct mbt_be_value *reply, int rv, void *arg)
 	struct mbt_be_value *r = rv == 0 ? mbt_be_find(reply, "r") : NULL;
 
 	it->busy = 0;
+	if (r)
+		answers++;
+	else if (rv == -ETIMEDOUT)
+		silences++;
 	switch (it->state) {
 	case ST_LOOKUP:
 		if (r)
@@ -228,6 +237,7 @@ static void
 run_queries(size_t window)
 {
 	size_t first = 0;
+	int rv;
 
 	while (finished < count) {
 		size_t flying = 0;
@@ -239,12 +249,40 @@ run_queries(size_t window)
 
 			if (it->state == ST_DONE)
 				continue;
-			if (!it->busy && item_send(it) < 0)
+			if (!it->busy && (rv = item_send(it)) < 0) {
+				if (rv != -EAGAIN && rv != -ENOBUFS)
+					errx(2, "query %s: %s", host, strerror(-rv));
 				continue;
+			}
 			flying++;
 		}
+		if (answers == 0 && silences >= window)
+			errx(1, "%s port %u: no reply", host, node_port);
 		mbt_ev_step(ev, STEP_MS);
 	}
+}
+
+/* The node takes an IP literal. Prefer IPv4, which the DHT node always has. */
+static void
+resolve_host(void)
+{
+	struct addrinfo hints = {.ai_socktype = SOCK_DGRAM}, *res, *ai, *pick;
+	int rv;
+
+	if ((rv = getaddrinfo(host, NULL, &hints, &res)) != 0 || !res)
+		errx(2, "%s: %s", host, rv ? gai_strerror(rv) : "no address");
+	pick = res;
+	for (ai = res; ai; ai = ai->ai_next)
+		if (ai->ai_family == AF_INET) {
+			pick = ai;
+			break;
+		}
+	rv = getnameinfo(pick->ai_addr, pick->ai_addrlen, host_ip, sizeof(host_ip), NULL, 0,
+	                 NI_NUMERICHOST);
+	freeaddrinfo(res);
+	if (rv != 0)
+		errx(2, "%s: %s", host, gai_strerror(rv));
+	host = host_ip;
 }
 
 static void
@@ -265,6 +303,7 @@ parse_node(char *arg)
 		arg[n - 1] = '\0';
 		host++;
 	}
+	resolve_host();
 }
 
 int

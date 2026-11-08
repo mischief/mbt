@@ -71,6 +71,7 @@ struct mbt_session_config {
 	int announce_rate;     /* torrents announced per second, to all their trackers; 0 = 20 */
 	struct mbt_dht_config dht;  /* for mbt_session_enable_dht; ev and port are ignored */
 	int dht_no_bootstrap;       /* no default node; use mbt_session_dht_bootstrap */
+	int dht_session_lookups;    /* lookups the session runs at once; 0 = 3/4 of max_lookups */
 
 	struct mbt_timers timers;  /* 0-initialized = all defaults */
 
