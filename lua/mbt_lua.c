@@ -999,6 +999,9 @@ l_session(lua_State *L)
 	cfg.dht.send_rate = (int)opt_int(L, 1, "dht_send_rate", 0);
 	cfg.dht.max_lookups = (int)opt_int(L, 1, "dht_max_lookups", 0);
 	cfg.dht_session_lookups = (int)opt_int(L, 1, "dht_session_lookups", 0);
+	lua_getfield(L, 1, "dht_state");
+	cfg.dht.state = luaL_optlstring(L, -1, NULL, &cfg.dht.state_len);
+	lua_pop(L, 1);
 	cfg.announce_rate = (int)opt_int(L, 1, "announce_rate", 0);
 	opt_timers(L, 1, &cfg.timers);
 	lsd = cfg.mbt_lsd_announce != 0;
@@ -2274,7 +2277,9 @@ l_dht(lua_State *L)
 		}
 		lua_getfield(L, 1, "verify");
 		has_verify = lua_isfunction(L, -1);
-		lua_pop(L, 2);
+		lua_getfield(L, 1, "state");
+		cfg.state = luaL_optlstring(L, -1, NULL, &cfg.state_len);
+		lua_pop(L, 3);
 	}
 	ld = lua_newuserdatauv(L, sizeof(*ld), 1);
 	memset(ld, 0, sizeof(*ld));
@@ -3030,6 +3035,37 @@ l_dht_id(lua_State *L)
 	return 1;
 }
 
+/* d:export(): our id and the nodes that answered us, as a string to save. */
+static int
+l_dht_export(lua_State *L)
+{
+	struct ldht *ld = check_dht(L, 1);
+	uint8_t *buf;
+	size_t len;
+	int rv;
+
+	if ((rv = mbt_dht_export(ld->d, &buf, &len)) < 0)
+		return fail(L, rv);
+	lua_pushlstring(L, (const char *)buf, len);
+	free(buf);
+	return 1;
+}
+
+/* d:import(state): add the saved nodes. Our id stays. */
+static int
+l_dht_import(lua_State *L)
+{
+	struct ldht *ld = check_dht(L, 1);
+	size_t len;
+	const char *state = luaL_checklstring(L, 2, &len);
+	int rv;
+
+	if ((rv = mbt_dht_import(ld->d, state, len)) < 0)
+		return fail(L, rv);
+	lua_pushboolean(L, 1);
+	return 1;
+}
+
 /* d:announce(infohash, port): uses the tokens of the last get_peers. */
 static int
 l_dht_announce(lua_State *L)
@@ -3722,6 +3758,8 @@ static const luaL_Reg dht_methods[] = {
     {"query", l_dht_query},
     {"send_raw", l_dht_send_raw},
     {"id", l_dht_id},
+    {"export", l_dht_export},
+    {"import", l_dht_import},
     {"put", l_dht_put},
     {"put_mutable", l_dht_put_mutable},
     {"get", l_dht_get},

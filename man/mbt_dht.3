@@ -17,6 +17,8 @@
 .Nm mbt_dht_mutable_target ,
 .Nm mbt_dht_port ,
 .Nm mbt_dht_max_lookups ,
+.Nm mbt_dht_export ,
+.Nm mbt_dht_import ,
 .Nm mbt_dht_get_immutable ,
 .Nm mbt_dht_put_immutable ,
 .Nm mbt_dht_get_mutable ,
@@ -45,6 +47,10 @@
 .Fn mbt_dht_port "struct mbt_dht *d"
 .Ft int
 .Fn mbt_dht_max_lookups "struct mbt_dht *d"
+.Ft int
+.Fn mbt_dht_export "struct mbt_dht *d" "uint8_t **out" "size_t *out_len"
+.Ft int
+.Fn mbt_dht_import "struct mbt_dht *d" "const void *buf" "size_t len"
 .Ft int
 .Fn mbt_dht_get_immutable "struct mbt_dht *d" "const uint8_t target[20]" "mbt_dht_item_cb cb" "void *arg"
 .Ft int
@@ -100,6 +106,16 @@ returns that limit.
 .Fa verify
 checks signatures of mutable items, and without it the node checks the
 ed25519 signature itself.
+.Fa state
+and
+.Fa state_len
+hold a saved state from
+.Fn mbt_dht_export .
+The node takes its id from it, unless
+.Fa node_id
+is set, and adds its nodes.
+A bad state fails with
+.Er EINVAL .
 A session takes this configuration in its
 .Fa dht
 field.
@@ -145,6 +161,24 @@ or reports it.
 The
 .Fa verify
 field of the configuration replaces the built-in check.
+.Sh SAVED STATE
+.Fn mbt_dht_export
+writes our id and the nodes that answered us, bencoded, to a new buffer in
+.Fa *out .
+Free it with
+.Xr free 3 .
+Save it, for example to a file, and give it back as
+.Fa state
+after a restart.
+The node then keeps its id and does not need to bootstrap.
+.Fn mbt_dht_import
+adds the nodes of a state to a running node, and keeps its id.
+A saved node is only a claim: the node asks a few of them for nodes, and
+puts a saved node in no reply until it answers.
+A session copies
+.Fa state ,
+so the caller can free it after
+.Fn mbt_session_new .
 .Sh PEER DISCOVERY AND ANNOUNCEMENT
 .Bl -tag -width 12
 .It Fn mbt_dht_bootstrap

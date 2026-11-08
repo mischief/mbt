@@ -1287,6 +1287,9 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	s->http_arg = cfg->http_arg;
 	s->http_free = cfg->http_free;
 	s->dht_cfg = cfg->dht;
+	/* The caller can free the state after this call. A later enable_dht reads it. */
+	s->dht_cfg.state = NULL;
+	s->dht_cfg.state_len = 0;
 	s->dht_no_bootstrap = cfg->dht_no_bootstrap;
 	s->dht_session_lookups = cfg->dht_session_lookups;
 
@@ -1303,6 +1306,17 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	STAILQ_INIT(&s->pending_utp);
 	LIST_INIT(&s->pending_accepts);
 	LIST_INIT(&s->pending_tcp_accepts);
+	if (cfg->dht.state && cfg->dht.state_len > 0) {
+		void *state = malloc(cfg->dht.state_len);
+
+		if (!state) {
+			mbt_session_free(s);
+			return -ENOMEM;
+		}
+		memcpy(state, cfg->dht.state, cfg->dht.state_len);
+		s->dht_cfg.state = state;
+		s->dht_cfg.state_len = cfg->dht.state_len;
+	}
 
 	session_generate_peer_id(s->peer_id);
 	{
@@ -1439,6 +1453,7 @@ mbt_session_free(struct mbt_session *s)
 	mbt_storage_unref(s->default_storage);
 	if (s->state_ops && s->state_ops->close)
 		s->state_ops->close(s->state_ctx);
+	free((void *)s->dht_cfg.state);
 	free(s);
 }
 

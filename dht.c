@@ -1949,15 +1949,33 @@ mbt_dht_new(struct mbt_dht **out, const struct mbt_dht_config *cfg)
 	return 0;
 }
 
+/* The parts of a state blob. The pointers go into its parse tree. */
+struct dht_state {
+	struct mbt_be_value *root;
+	const uint8_t *id;
+	const uint8_t *nodes, *nodes6;
+	size_t nodes_len, nodes6_len;
+};
+
+static int state_parse(const void *buf, size_t len, struct dht_state *st);
+static void state_load(struct mbt_dht *d, const struct dht_state *st);
+
 int
 mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct mbt_udp_mux *mux)
 {
 	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl < 0 || cfg->send_rate < 0 ||
 	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS)
 		return -EINVAL;
+	struct dht_state st = {0};
+
+	if (cfg->state && state_parse(cfg->state, cfg->state_len, &st) < 0)
+		return -EINVAL;
 
 	struct mbt_dht *d = calloc(1, sizeof(*d));
-	if (!d) return -ENOMEM;
+	if (!d) {
+		mbt_be_unref(st.root);
+		return -ENOMEM;
+	}
 
 	struct mbt_ev *ev = cfg->ev;
 
@@ -1981,6 +1999,7 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 		free(d->items);
 		free(d->lookups);
 		free(d);
+		mbt_be_unref(st.root);
 		return -ENOMEM;
 	}
 	SLIST_INIT(&d->buckets->nodes);
@@ -1993,6 +2012,8 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	/* Derive stable node ID from machine-id, or fall back to random */
 	if (cfg->node_id)
 		memcpy(d->id, cfg->node_id, sizeof(d->id));
+	else if (st.root)
+		memcpy(d->id, st.id, sizeof(d->id));
 	else
 		dht_init_node_id(d->id, mbt_udp_mux_port(mux));
 	mbt_udp_mux_set_dht(mux, dht_mux_handler, d);
@@ -2013,6 +2034,10 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	char hex[41];
 	mbt_hex_encode(d->id, 20, hex, sizeof(hex));
 	mbt_log_info(MBT_LOG_DHT, "DHT started, node_id=%s port=%hu", hex, d->port);
+	if (st.root) {
+		state_load(d, &st);
+		mbt_be_unref(st.root);
+	}
 
 	*out = d;
 	return 0;
@@ -2470,6 +2495,159 @@ int
 mbt_dht_max_lookups(struct mbt_dht *d)
 {
 	return d->lookup_max;
+}
+
+/* --- Saved state --- */
+
+static int
+state_parse(const void *buf, size_t len, struct dht_state *st)
+{
+	struct mbt_be_value *id, *n4, *n6;
+
+	memset(st, 0, sizeof(*st));
+	if (mbt_be_value_parse(buf, len, &st->root) <= 0)
+		return -EINVAL;
+	if (st->root->type != BE_DICTIONARY) {
+		mbt_be_unref(st->root);
+		return -EINVAL;
+	}
+	id = mbt_be_find(st->root, "id");
+	n4 = mbt_be_find(st->root, "nodes");
+	n6 = mbt_be_find(st->root, "nodes6");
+	if (!id || id->type != BE_STRING || id->string.len != 20 ||
+	    (n4 && (n4->type != BE_STRING || n4->string.len % NODE_COMPACT_LEN)) ||
+	    (n6 && (n6->type != BE_STRING || n6->string.len % NODE6_COMPACT_LEN))) {
+		mbt_be_unref(st->root);
+		return -EINVAL;
+	}
+	st->id = id->string.buf;
+	if (n4) {
+		st->nodes = n4->string.buf;
+		st->nodes_len = n4->string.len;
+	}
+	if (n6) {
+		st->nodes6 = n6->string.buf;
+		st->nodes6_len = n6->string.len;
+	}
+	return 0;
+}
+
+/* Saved nodes are only claims: they go out in no reply until they answer us. */
+static void
+state_load(struct mbt_dht *d, const struct dht_state *st)
+{
+	int asked = 0;
+
+	for (size_t i = 0; i < st->nodes_len; i += NODE_COMPACT_LEN) {
+		const uint8_t *p = st->nodes + i;
+		struct sockaddr_storage sa = {0};
+		struct sockaddr_in *a4 = (struct sockaddr_in *)&sa;
+
+		a4->sin_family = AF_INET;
+		memcpy(&a4->sin_addr, p + 20, 4);
+		memcpy(&a4->sin_port, p + 24, 2);
+		routing_add(d, p, &sa, 0);
+		if (asked < K && dht_send_find_node(d, &sa, d->id) == 0)
+			asked++;
+	}
+	for (size_t i = 0; i < st->nodes6_len; i += NODE6_COMPACT_LEN) {
+		const uint8_t *p = st->nodes6 + i;
+		struct sockaddr_storage sa = {0};
+		struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&sa;
+
+		a6->sin6_family = AF_INET6;
+		memcpy(&a6->sin6_addr, p + 20, 16);
+		memcpy(&a6->sin6_port, p + 36, 2);
+		routing_add(d, p, &sa, 0);
+		if (asked < K && dht_send_find_node(d, &sa, d->id) == 0)
+			asked++;
+	}
+}
+
+int
+mbt_dht_export(struct mbt_dht *d, uint8_t **out, size_t *out_len)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(out, -EINVAL);
+	ASSERT_RETURN(out_len, -EINVAL);
+	size_t n4 = 0, n6 = 0, cap;
+	uint8_t *buf, *v4, *v6;
+	struct mbt_bew w;
+	int rv;
+
+	for (struct dht_bucket *b = d->buckets; b; b = b->next) {
+		struct dht_node *n;
+
+		SLIST_FOREACH(n, &b->nodes, entry)
+			if (n->verified)
+				*(n->addr.ss_family == AF_INET6 ? &n6 : &n4) += 1;
+	}
+	v4 = malloc(n4 * NODE_COMPACT_LEN + 1);
+	v6 = malloc(n6 * NODE6_COMPACT_LEN + 1);
+	cap = 64 + n4 * NODE_COMPACT_LEN + n6 * NODE6_COMPACT_LEN;
+	buf = malloc(cap);
+	if (!v4 || !v6 || !buf) {
+		free(v4);
+		free(v6);
+		free(buf);
+		return -ENOMEM;
+	}
+	n4 = n6 = 0;
+	for (struct dht_bucket *b = d->buckets; b; b = b->next) {
+		struct dht_node *n;
+
+		SLIST_FOREACH(n, &b->nodes, entry) {
+			if (!n->verified)
+				continue;
+			if (n->addr.ss_family == AF_INET6) {
+				const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)&n->addr;
+				uint8_t *p = v6 + n6++ * NODE6_COMPACT_LEN;
+
+				memcpy(p, n->id, 20);
+				memcpy(p + 20, &a6->sin6_addr, 16);
+				memcpy(p + 36, &a6->sin6_port, 2);
+			} else {
+				const struct sockaddr_in *a4 = (const struct sockaddr_in *)&n->addr;
+				uint8_t *p = v4 + n4++ * NODE_COMPACT_LEN;
+
+				memcpy(p, n->id, 20);
+				memcpy(p + 20, &a4->sin_addr, 4);
+				memcpy(p + 24, &a4->sin_port, 2);
+			}
+		}
+	}
+	mbt_bew_init(&w, buf, cap);
+	mbt_bew_dict(&w);
+	mbt_bew_key(&w, "id");
+	mbt_bew_str(&w, d->id, 20);
+	mbt_bew_key(&w, "nodes");
+	mbt_bew_str(&w, v4, n4 * NODE_COMPACT_LEN);
+	mbt_bew_key(&w, "nodes6");
+	mbt_bew_str(&w, v6, n6 * NODE6_COMPACT_LEN);
+	mbt_bew_end(&w);
+	free(v4);
+	free(v6);
+	if ((rv = mbt_bew_finish(&w, out_len)) < 0) {
+		free(buf);
+		return rv;
+	}
+	*out = buf;
+	return 0;
+}
+
+int
+mbt_dht_import(struct mbt_dht *d, const void *buf, size_t len)
+{
+	ASSERT_RETURN(d, -EINVAL);
+	ASSERT_RETURN(buf, -EINVAL);
+	struct dht_state st;
+	int rv;
+
+	if ((rv = state_parse(buf, len, &st)) < 0)
+		return rv;
+	state_load(d, &st);
+	mbt_be_unref(st.root);
+	return 0;
 }
 
 /* --- BEP 44 --- */

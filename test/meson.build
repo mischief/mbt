@@ -201,6 +201,10 @@ dht_scope_test = executable('dht_scope_test', 'dht_scope_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('dht_scope', dht_scope_test, timeout: 20)
 
+dht_state_test = executable('dht_state_test', 'dht_state_test.c',
+  link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('dht_state', dht_state_test, timeout: 20)
+
 bep51_test = executable('bep51_test', 'bep51_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('bep51', bep51_test, timeout: 10)

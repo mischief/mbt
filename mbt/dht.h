@@ -39,6 +39,8 @@ struct mbt_dht_config {
 	int max_lookups;            /* lookups at once, up to 256, about 13 KB each; default 8 */
 	mbt_dht_verify_cb verify;   /* NULL = the built-in ed25519 check */
 	void *verify_arg;
+	const void *state;          /* from mbt_dht_export: our id, unless node_id, and nodes */
+	size_t state_len;
 };
 
 /* Create a DHT node. */
@@ -84,6 +86,15 @@ MBT_API uint16_t mbt_dht_port(struct mbt_dht *d);
 
 /* Lookups at once: the max_lookups config, or the default. */
 MBT_API int mbt_dht_max_lookups(struct mbt_dht *d);
+
+/*
+ * Save the routing table: our id and the nodes that answered us, bencoded.
+ * Free *out with free(). Give it back as config state, or to mbt_dht_import,
+ * after a restart. Saved nodes are only claims until they answer again.
+ */
+MBT_API int mbt_dht_export(struct mbt_dht *d, uint8_t **out, size_t *out_len);
+/* Add the nodes of a saved state. Our id stays. -EINVAL for a bad state. */
+MBT_API int mbt_dht_import(struct mbt_dht *d, const void *buf, size_t len);
 
 /* --- BEP 44: Arbitrary data storage --- */
 

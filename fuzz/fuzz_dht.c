@@ -133,6 +133,7 @@ run_input(struct mbt_ev *ev, struct mbt_udp_mux *mux, struct mbt_infohash *ih,
 			break;
 		memcpy(msg, data, n);
 		mbt_dht_input(d, msg, n, from);
+		mbt_dht_import(d, msg, n);
 		free(msg);
 		data += n;
 		len -= n;
@@ -141,6 +142,15 @@ run_input(struct mbt_ev *ev, struct mbt_udp_mux *mux, struct mbt_infohash *ih,
 	mbt_dht_announce(d, ih, 6881);
 	mbt_dht_get_item(d, target, on_item, NULL);
 	mbt_dht_foreach_node(d, on_node, NULL);
+	/* What a node saves, it can load again. */
+	uint8_t *state;
+	size_t state_len;
+
+	if (mbt_dht_export(d, &state, &state_len) == 0) {
+		if (mbt_dht_import(d, state, state_len) != 0)
+			abort();
+		free(state);
+	}
 	mbt_dht_free(d);
 }
 

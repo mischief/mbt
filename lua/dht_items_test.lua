@@ -122,6 +122,19 @@ local function check()
 		raises(function() d:port() end, "session is closed")
 		d:close()
 
+		-- A saved table starts a node with the same id and its nodes.
+		local state = assert(nodes[1]:export())
+		local again = assert(mbt.dht{state = state})
+		assert(again:id() == nodes[1]:id() and again:node_count() >= 1)
+		local bad, why = again:import("junk")
+		assert(bad == nil and why, why)
+		assert(again:import(state))
+		again:close()
+		local s2 = assert(mbt.session{dir = tmp, port = port + 5, dht = true,
+		    dht_bootstrap = false, dht_state = state})
+		assert(s2:dht():id() == nodes[1]:id())
+		s2:close()
+
 		for _, node in ipairs(nodes) do
 			node:close()
 		end
