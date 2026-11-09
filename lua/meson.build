@@ -19,15 +19,19 @@ endif
 # The installed module finds libmbt in a non-system prefix.
 mbt_lua_rpath = get_option('prefix') == '/usr' ? '' : get_option('prefix') / get_option('libdir')
 
-mbt_lua = shared_module('mbt', 'mbt_lua.c',
-  name_prefix: '',
-  dependencies: [lua_dep],
-  link_with: [libmbt],
-  include_directories: mbt_inc,
-  install: not meson.is_subproject(),
-  install_dir: lua_cmod_dir,
-  install_rpath: mbt_lua_rpath,
-)
+# A static parent links the module in: mbt.so would need PIC dependencies.
+build_module = not (meson.is_subproject() and get_option('default_library') == 'static')
+if build_module
+  mbt_lua = shared_module('mbt', 'mbt_lua.c',
+    name_prefix: '',
+    dependencies: [lua_dep],
+    link_with: [libmbt],
+    include_directories: mbt_inc,
+    install: not meson.is_subproject(),
+    install_dir: lua_cmod_dir,
+    install_rpath: mbt_lua_rpath,
+  )
+endif
 
 # A static build also makes libmbt_lua.a, for a program with Lua linked in.
 if get_option('default_library') != 'shared'
@@ -61,7 +65,7 @@ if get_option('default_library') != 'shared'
 endif
 
 lua_bin = find_program(lua_bin_name, required: false)
-if lua_bin.found() and get_option('tests')
+if lua_bin.found() and get_option('tests') and build_module
   # The built module comes first, before any installed one.
   test('lua', lua_bin, depends: mbt_lua, args: files('mbt_test.lua'),
     env: {'LUA_CPATH': meson.current_build_dir() / '?.so;;'},
