@@ -1,9 +1,10 @@
 .\" SPDX-License-Identifier: ISC
-.Dd June 9, 2026
+.Dd November 8, 2026
 .Dt MBT_LOG 3
 .Os
 .Sh NAME
 .Nm mbt_log_set ,
+.Nm mbt_log_set_level ,
 .Nm mbt_log_set_debug ,
 .Nm mbt_log_set_trace ,
 .Nm mbt_log_stderr ,
@@ -16,6 +17,8 @@
 .In mbt/log.h
 .Ft void
 .Fn mbt_log_set "mbt_log_fn fn" "void *arg"
+.Ft void
+.Fn mbt_log_set_level "enum mbt_log_level level"
 .Ft void
 .Fn mbt_log_set_trace "uint32_t component_mask"
 .Ft void
@@ -85,6 +88,18 @@ whenever a log event is emitted. If
 .Fa fn
 is
 .Fa NULL, logging is disabled by default.
+.Pp
+.Fn mbt_log_set_level
+drops error, warn and info messages above
+.Fa level .
+The default is
+.Dv MBT_LOG_INFO ,
+which keeps all three.
+With
+.Dv MBT_LOG_WARN ,
+only errors and warnings remain.
+The level does not affect debug and trace messages: their component masks
+select them.
 .Pp
 .Fn mbt_log_set_debug
 enables debug-level logging for specific components. The

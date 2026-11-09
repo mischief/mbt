@@ -132,10 +132,21 @@ removed torrent.
   262144), `trackers`, `webseeds`, `comment` and `private`.
 - `mbt.magnet(uri)` parses a magnet URI into a table with `infohash`, `name`,
   `trackers` and `peers` (`addr`, `port`).
-- `mbt.log(false)` stops logging. `mbt.log(true)` logs to stderr.
-  `mbt.log{debug = {"session", "peer"}, trace = {"utp"}}` also sets the
-  debug and trace components: `session`, `torrent`, `peer`, `conn`, `lsd`,
-  `dht`, `storage`, `picker`, `tracker`, `trackerd`, `utp` or `all`.
+- `mbt.log(false)` stops logging. `mbt.log(true)` logs info, warnings and
+  errors to stderr. `mbt.log{level = "warn", fn = f, debug = {...},
+  trace = {...}}` sets:
+  - `level`: `"error"`, `"warn"` (the default), `"info"`, `"debug"` or
+    `"trace"`. Messages above it are dropped in C, before they are formatted.
+    `"debug"` with no `debug` list means debug for all components, and
+    `"trace"` the same for trace.
+  - `debug` and `trace`: components that also log debug or trace messages,
+    at any level: `session`, `torrent`, `peer`, `conn`, `lsd`, `dht`,
+    `storage`, `picker`, `tracker`, `trackerd`, `utp` or `all`.
+  - `fn`: called as `fn(level, component, message)` with strings, in place
+    of stderr. It runs from the event loop, inside `mbt.run` or `mbt.step`,
+    never inside a libmbt call, so it can use the module. Messages wait in a
+    queue of 1024; past that, a later warning gives the count dropped. An
+    error in `fn` prints to stderr, and the next message still comes.
 
 ## Session
 

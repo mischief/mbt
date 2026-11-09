@@ -10,6 +10,13 @@ static mbt_log_fn log_cb = NULL;
 static void *log_arg = NULL;
 static uint32_t debug_mask = 0;
 static uint32_t trace_mask = 0;
+static enum mbt_log_level max_level = MBT_LOG_INFO;
+
+void
+mbt_log_set_level(enum mbt_log_level level)
+{
+	max_level = level;
+}
 
 void
 mbt_log_set(mbt_log_fn fn, void *arg)
@@ -43,6 +50,8 @@ mbt_log_emit(enum mbt_log_level level, enum mbt_log_component comp,
 	if (level == MBT_LOG_DEBUG && !(debug_mask & comp))
 		return;
 	if (level == MBT_LOG_TRACE && !(trace_mask & comp))
+		return;
+	if (level <= MBT_LOG_INFO && level > max_level)
 		return;
 
 	va_start(ap, fmt);

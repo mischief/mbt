@@ -95,9 +95,9 @@ end
 
 local function set_logging(opts)
 	if opts.R then
-		mbt.log{trace = {"all"}}
+		mbt.log{level = "info", trace = {"all"}}
 	elseif opts.d then
-		mbt.log{debug = {"session", "torrent", "peer", "dht"}}
+		mbt.log{level = "info", debug = {"session", "torrent", "peer", "dht"}}
 	else
 		mbt.log(false)
 	end

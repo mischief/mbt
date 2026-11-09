@@ -96,7 +96,26 @@ struct cctx {
 	TAILQ_HEAD(, ldone) done;
 	TAILQ_HEAD(, lsleep) sleeps;
 	TAILQ_HEAD(, lfdwait) fdwaits;
+	TAILQ_HEAD(, llog) logs;        /* messages for the mbt.log function */
+	int log_count;
+	unsigned log_dropped;
+	int log_fn;                     /* registry refs, or LUA_NOREF */
+	int log_thread;
+	lua_State *log_co;
 };
+
+/* A log message, copied, for the mbt.log function. */
+struct llog {
+	TAILQ_ENTRY(llog) entries;
+	enum mbt_log_level level;
+	enum mbt_log_component comp;
+	char msg[];
+};
+
+#define LOG_QUEUE_MAX 1024
+
+/* The state whose mbt.log function gets the messages, or NULL. */
+static struct cctx *log_ctx;
 
 static struct cctx *
 ctx_of(lua_State *L)
@@ -541,6 +560,8 @@ deliver_lookup(struct cctx *c, struct llookup *l)
 	free(l);
 }
 
+static void deliver_logs(struct cctx *c);
+
 static void
 wake_cb(struct mbt_ev_timer *timer, void *arg)
 {
@@ -551,6 +572,8 @@ wake_cb(struct mbt_ev_timer *timer, void *arg)
 
 	(void)timer;
 	c->wake_armed = false;
+	/* Messages that the function itself causes wait for the next wake. */
+	deliver_logs(c);
 	for (;;) {
 		if ((w = TAILQ_FIRST(&c->ready)) != NULL)
 			deliver_waiter(c, w);
@@ -3560,25 +3583,160 @@ log_mask(lua_State *L, int idx, const char *field)
 	return mask;
 }
 
+static void wake(struct cctx *c);
+
+/* The libmbt hook: copy the message. Lua must not run under a libmbt call. */
+static void
+log_queue(enum mbt_log_level level, enum mbt_log_component comp, const char *fmt,
+          va_list ap, void *arg)
+{
+	struct cctx *c = arg;
+	struct llog *m;
+	va_list ap2;
+	int n;
+
+	va_copy(ap2, ap);
+	n = vsnprintf(NULL, 0, fmt, ap2);
+	va_end(ap2);
+	if (n < 0 || c->log_count >= LOG_QUEUE_MAX ||
+	    (m = malloc(sizeof(*m) + (size_t)n + 1)) == NULL) {
+		c->log_dropped++;
+		return;
+	}
+	m->level = level;
+	m->comp = comp;
+	vsnprintf(m->msg, (size_t)n + 1, fmt, ap);
+	TAILQ_INSERT_TAIL(&c->logs, m, entries);
+	c->log_count++;
+	wake(c);
+}
+
+static void
+log_call(struct cctx *c, const char *level, const char *comp, const char *msg)
+{
+	lua_State *co = c->log_co;
+
+	lua_rawgeti(co, LUA_REGISTRYINDEX, c->log_fn);
+	lua_pushstring(co, level);
+	lua_pushstring(co, comp);
+	lua_pushstring(co, msg);
+	if (lua_pcall(co, 3, 0, 0) != LUA_OK) {
+		report("mbt.log function", lua_tostring(co, -1));
+		lua_settop(co, 0);
+	}
+}
+
+static void
+log_free_queue(struct cctx *c)
+{
+	struct llog *m;
+
+	while ((m = TAILQ_FIRST(&c->logs)) != NULL) {
+		TAILQ_REMOVE(&c->logs, m, entries);
+		free(m);
+	}
+	c->log_count = 0;
+	c->log_dropped = 0;
+}
+
+/* Give the queued messages to the function. Messages that it causes wait. */
+static void
+deliver_logs(struct cctx *c)
+{
+	TAILQ_HEAD(, llog) batch = TAILQ_HEAD_INITIALIZER(batch);
+	unsigned dropped = c->log_dropped;
+	struct llog *m;
+
+	if (c->log_fn == LUA_NOREF) {
+		log_free_queue(c);
+		return;
+	}
+	TAILQ_CONCAT(&batch, &c->logs, entries);
+	c->log_count = 0;
+	c->log_dropped = 0;
+	while ((m = TAILQ_FIRST(&batch)) != NULL) {
+		TAILQ_REMOVE(&batch, m, entries);
+		if (c->log_fn != LUA_NOREF)
+			log_call(c, mbt_log_level_str(m->level), mbt_log_component_str(m->comp),
+			         m->msg);
+		free(m);
+	}
+	if (dropped > 0 && c->log_fn != LUA_NOREF) {
+		char msg[64];
+
+		snprintf(msg, sizeof(msg), "%u log messages dropped", dropped);
+		log_call(c, "warn", "mbt", msg);
+	}
+}
+
+static void
+log_unref(struct cctx *c)
+{
+	luaL_unref(c->L, LUA_REGISTRYINDEX, c->log_fn);
+	c->log_fn = LUA_NOREF;
+}
+
+static enum mbt_log_level
+log_level(lua_State *L, int idx)
+{
+	static const char *const names[] = {"error", "warn", "info", "debug", "trace", NULL};
+
+	lua_getfield(L, idx, "level");
+	int lv = luaL_checkoption(L, -1, "warn", names);
+	lua_pop(L, 1);
+	return (enum mbt_log_level)lv;
+}
+
 /*
- * mbt.log(false) is silent; mbt.log{debug={...}, trace={...}} logs to
- * stderr. libmbt logging is per process, not per Lua state.
+ * mbt.log(false) is silent, mbt.log(true) logs info and above to stderr.
+ * mbt.log{level=, fn=, debug={...}, trace={...}} sets the level, the debug
+ * and trace components, and a function for the messages. libmbt logging is
+ * per process, not per Lua state.
  */
 static int
 l_log(lua_State *L)
 {
-	if (lua_istable(L, 1)) {
-		uint32_t debug = log_mask(L, 1, "debug");
-		uint32_t trace = log_mask(L, 1, "trace");
+	struct cctx *c = ctx_of(L);
+	enum mbt_log_level level = MBT_LOG_INFO;
+	uint32_t debug = 0, trace = 0;
+	bool fn = false;
 
-		mbt_log_set(mbt_log_stderr, NULL);
-		mbt_log_set_debug(debug);
-		mbt_log_set_trace(trace);
-	} else {
-		mbt_log_set(lua_toboolean(L, 1) ? mbt_log_stderr : NULL, NULL);
-		mbt_log_set_debug(0);
-		mbt_log_set_trace(0);
+	if (lua_istable(L, 1)) {
+		level = log_level(L, 1);
+		debug = log_mask(L, 1, "debug");
+		trace = log_mask(L, 1, "trace");
+		if (level >= MBT_LOG_DEBUG && debug == 0)
+			debug = MBT_LOG_ALL;
+		if (level == MBT_LOG_TRACE && trace == 0)
+			trace = MBT_LOG_ALL;
+		lua_getfield(L, 1, "fn");
+		if (!lua_isnil(L, -1)) {
+			luaL_checktype(L, -1, LUA_TFUNCTION);
+			fn = true;
+		}
 	}
+	if (log_ctx != NULL && log_ctx != c) {
+		log_unref(log_ctx);
+		log_free_queue(log_ctx);
+	}
+	log_unref(c);
+	log_ctx = NULL;
+	if (fn) {
+		if (c->log_co == NULL) {
+			c->log_co = lua_newthread(L);
+			c->log_thread = luaL_ref(L, LUA_REGISTRYINDEX);
+		}
+		c->log_fn = luaL_ref(L, LUA_REGISTRYINDEX);
+		log_ctx = c;
+		mbt_log_set(log_queue, c);
+	} else if (lua_istable(L, 1) || lua_toboolean(L, 1)) {
+		mbt_log_set(mbt_log_stderr, NULL);
+	} else {
+		mbt_log_set(NULL, NULL);
+	}
+	mbt_log_set_level(level < MBT_LOG_INFO ? level : MBT_LOG_INFO);
+	mbt_log_set_debug(debug);
+	mbt_log_set_trace(trace);
 	return 0;
 }
 
@@ -4122,6 +4280,11 @@ ctx_gc(lua_State *L)
 
 	if (c->L == NULL)
 		return 0;
+	if (log_ctx == c) {
+		mbt_log_set(NULL, NULL);
+		log_ctx = NULL;
+	}
+	log_free_queue(c);
 	while ((t = TAILQ_FIRST(&c->tasks)) != NULL) {
 		TAILQ_REMOVE(&c->tasks, t, entries);
 		free(t);
@@ -4209,6 +4372,8 @@ luaopen_mbt(lua_State *L)
 		TAILQ_INIT(&c->done);
 		TAILQ_INIT(&c->sleeps);
 		TAILQ_INIT(&c->fdwaits);
+		TAILQ_INIT(&c->logs);
+		c->log_fn = c->log_thread = LUA_NOREF;
 		if ((rv = mbt_ev_new_default(&c->ev)) < 0)
 			return luaL_error(L, "mbt: cannot make an event loop: %s",
 			    strerror(-rv));

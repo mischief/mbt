@@ -37,6 +37,12 @@ typedef void (*mbt_log_fn)(enum mbt_log_level level, enum mbt_log_component comp
 /* Set log callback. NULL = silent (default). */
 MBT_API void mbt_log_set(mbt_log_fn fn, void *arg);
 
+/*
+ * Drop error, warn and info messages above level. Default: MBT_LOG_INFO,
+ * which keeps them all. Debug and trace messages follow their masks.
+ */
+MBT_API void mbt_log_set_level(enum mbt_log_level level);
+
 /* Set which components emit DEBUG messages (bitmask). Default: 0 (none). */
 MBT_API void mbt_log_set_debug(uint32_t component_mask);
 

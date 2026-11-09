@@ -1,0 +1,91 @@
+-- mbt.log{level, fn, debug}: the function gets each message from the event
+-- loop, never from inside a libmbt call, and the level filters in C.
+local mbt = require("mbt")
+
+local tmp = os.tmpname()
+os.remove(tmp)
+assert(os.execute("mkdir -p " .. tmp))
+
+local got = {}
+local function sink(level, comp, msg)
+	got[#got + 1] = {level = level, comp = comp, msg = msg}
+end
+
+local function find(pat, level)
+	for _, m in ipairs(got) do
+		if m.msg:find(pat) and (level == nil or m.level == level) then
+			return m
+		end
+	end
+end
+
+local function count(level)
+	local n = 0
+	for _, m in ipairs(got) do
+		n = n + (m.level == level and 1 or 0)
+	end
+	return n
+end
+
+local function session()
+	return assert(mbt.session{dir = tmp, port = 0, dht = false, lsd = false})
+end
+
+mbt.run(function()
+	-- Info: the listen message comes later, from the loop.
+	mbt.log{level = "info", fn = sink}
+	local s <close> = session()
+	assert(#got == 0, "the function ran under a libmbt call")
+	mbt.sleep(50)
+	local m = find("TCP listening on port", "info")
+	assert(m and m.comp == "session", "no listen message")
+
+	-- Warn: the info message does not come.
+	got = {}
+	mbt.log{level = "warn", fn = sink}
+	local s2 <close> = session()
+	mbt.sleep(50)
+	assert(not find("listening"), "info passed the warn level")
+
+	-- A debug list adds debug messages of its components only.
+	got = {}
+	mbt.log{level = "warn", fn = sink, debug = {"session"}}
+	local s3 <close> = session()
+	local s3b <close> = session()
+	local hex = string.rep("ab", 20)
+	local t = assert(s3:add_infohash(hex))
+	assert(s3b:add_infohash(hex))
+	assert(t:add_peer("127.0.0.1", s3b:listen_port()))
+	local start = mbt.now_ms()
+	while not find("connected to", "debug") and mbt.now_ms() - start < 3000 do
+		mbt.sleep(20)
+	end
+	assert(find("connected to", "debug"), "no debug message")
+	assert(count("info") == 0)
+	for _, x in ipairs(got) do
+		assert(x.level ~= "debug" or x.comp == "session", x.comp)
+	end
+
+	-- An error in the function does not stop the next messages.
+	local calls = 0
+	mbt.log{level = "info", fn = function(...)
+		calls = calls + 1
+		if calls == 1 then error("boom") end
+		sink(...)
+	end}
+	got = {}
+	local s4 <close> = session()
+	local s5 <close> = session()
+	mbt.sleep(50)
+	assert(calls > 1 and #got == calls - 1)
+
+	-- false stops it.
+	mbt.log(false)
+	got = {}
+	local s6 <close> = session()
+	mbt.sleep(50)
+	assert(#got == 0)
+end)
+
+os.execute("rm -rf " .. tmp)
+print("log: ok")
