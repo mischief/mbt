@@ -173,6 +173,7 @@ LIST_HEAD(pending_tcp_accept_list, pending_accept);
 
 struct mbt_session {
 	struct mbt_ev *ev;
+	int own_ev; /* mbt_session_default made ev */
 
 	struct mbt_storage *default_storage;
 	const char *default_data_dir;
@@ -1601,6 +1602,8 @@ mbt_session_free(struct mbt_session *s)
 		s->state_ops->close(s->state_ctx);
 	free((void *)s->dht_cfg.state);
 	free(s->webseed_wait);
+	if (s->own_ev)
+		mbt_ev_destroy(s->ev);
 	free(s);
 }
 
@@ -1626,7 +1629,12 @@ mbt_session_default(struct mbt_session **out, const char *path)
 
 	rv = mbt_session_new(out, &cfg);
 	mbt_storage_unref(cfg.default_storage);
-	return rv;
+	if (rv < 0) {
+		mbt_ev_destroy(ev);
+		return rv;
+	}
+	(*out)->own_ev = 1;
+	return 0;
 }
 
 int

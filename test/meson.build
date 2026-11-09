@@ -67,6 +67,8 @@ test('hairpin', hairpin_test, timeout: 30)
 if libcurl_dep.found()
   listen_test = executable('listen_test', 'listen_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
   test('listen', listen_test, timeout: 30)
+  session_default_test = executable('session_default_test', 'session_default_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+  test('session_default', session_default_test, timeout: 30)
 endif
 seed_mode_test = executable('seed_mode_test', 'seed_mode_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('seed_mode', seed_mode_test, timeout: 60)

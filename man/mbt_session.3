@@ -165,6 +165,9 @@ See
 creates a session with sensible defaults: file storage at
 .Fa path ,
 rarest-first picker, listen on port 6881.
+It makes its own event loop.
+.Fn mbt_session_free
+destroys that loop.
 .Pp
 .Fn mbt_session_free
 destroys the session and all its torrents.
