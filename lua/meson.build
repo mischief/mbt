@@ -24,10 +24,41 @@ mbt_lua = shared_module('mbt', 'mbt_lua.c',
   dependencies: [lua_dep],
   link_with: [libmbt],
   include_directories: mbt_inc,
-  install: true,
+  install: not meson.is_subproject(),
   install_dir: lua_cmod_dir,
   install_rpath: mbt_lua_rpath,
 )
+
+# A static build also makes libmbt_lua.a, for a program with Lua linked in.
+if get_option('default_library') != 'shared'
+  libmbt_static = get_option('default_library') == 'both' ? libmbt.get_static_lib() : libmbt
+  mbt_lua_static = static_library('mbt_lua', 'mbt_lua.c',
+    dependencies: [lua_dep],
+    link_with: [libmbt_static],
+    include_directories: mbt_inc,
+    install: not meson.is_subproject(),
+  )
+  # A parent project: dependency('mbt-lua', fallback: 'mbt', static: true).
+  meson.override_dependency('mbt-lua', declare_dependency(
+    link_with: [mbt_lua_static, libmbt_static],
+    dependencies: deps + [lua_dep],
+    include_directories: mbt_inc,
+  ), static: true)
+  if not meson.is_subproject()
+    install_headers('../mbt/mbt_lua.h', subdir: 'mbt')
+    pkg.generate(mbt_lua_static, name: 'mbt-lua',
+      description: 'require("mbt") linked into a program',
+      requires: ['mbt'], requires_private: [lua_dep])
+  endif
+  if get_option('tests')
+    embed = executable('embed_test', 'embed_test.c',
+      dependencies: [lua_dep],
+      link_with: [mbt_lua_static, libmbt_static],
+      include_directories: mbt_inc,
+    )
+    test('lua_embed', embed, args: files('embed_test.lua'), timeout: 30)
+  endif
+endif
 
 lua_bin = find_program(lua_bin_name, required: false)
 if lua_bin.found() and get_option('tests')

@@ -52,7 +52,7 @@ configure_file(
     'PATCH': mbt_ver[2],
     'PEER_ID_PREFIX': '-MB' + mbt_ver[0] + mbt_ver[1] + mbt_patch2 + '-',
   },
-  install: true,
+  install: not meson.is_subproject(),
   install_dir: get_option('includedir') / 'mbt',
 )
 
@@ -183,7 +183,7 @@ if libcurl_dep.found()
   add_project_arguments('-DHAVE_CURL', language: 'c')
 endif
 
-libmbt = library('mbt', bt_src, dependencies: deps, install: true,
+libmbt = library('mbt', bt_src, dependencies: deps, install: not meson.is_subproject(),
                  include_directories: mbt_inc,
                  soversion: 0,
                  c_args: ['-fvisibility=hidden', '-DMBT_BUILDING'] +
@@ -191,6 +191,8 @@ libmbt = library('mbt', bt_src, dependencies: deps, install: true,
                  link_args: libmbt_link_args,
                  link_depends: libmbt_link_depends)
 
+# A parent project links mbt in, and installs none of it.
+if not meson.is_subproject()
 install_headers(
   'mbt/mbt.h',
   'mbt/be.h',
@@ -224,6 +226,10 @@ install_headers(
   subdir: 'mbt',
 )
 
+pkg = import('pkgconfig')
+pkg.generate(libmbt, name: 'mbt', description: 'BitTorrent library')
+endif
+
 # Tests
 if get_option('tests')
   subdir('test')
@@ -237,6 +243,7 @@ if which_lua != 'false'
 endif
 
 # Tools
+if not meson.is_subproject()
 # Installed binaries find libmbt in a non-system prefix.
 mbt_rpath = get_option('prefix') == '/usr' ? '' : get_option('prefix') / get_option('libdir')
 executable('mbt-lsd', 'tools/mbt-lsd.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
@@ -244,13 +251,19 @@ mbt_torrent_exe = executable('mbt-torrent', 'tools/mbt-torrent.c', link_with: [l
 executable('mbt-dht', 'tools/mbt-dht.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
 mbt_dhtd_exe = executable('mbt-dhtd', 'tools/mbt-dhtd.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
 mbt_dht_check_exe = executable('mbt-dht-check', 'tools/mbt-dht-check.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
-test('dht_check', find_program('test/dht_check_test.sh'), args: [mbt_dhtd_exe, mbt_dht_check_exe], timeout: 40)
+if get_option('tests')
+  test('dht_check', find_program('test/dht_check_test.sh'), args: [mbt_dhtd_exe, mbt_dht_check_exe], timeout: 40)
+endif
 mbt_tracker_exe = executable('mbt-tracker', 'tools/mbt-tracker.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
-test('tracker_daemon', find_program('test/tracker_daemon_test.sh'), args: [mbt_tracker_exe], timeout: 30)
+if get_option('tests')
+  test('tracker_daemon', find_program('test/tracker_daemon_test.sh'), args: [mbt_tracker_exe], timeout: 30)
+endif
 
 if libcurl_dep.found()
   mbt_get_exe = executable('mbt-get', 'tools/mbt-get.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps, install: true, install_rpath: mbt_rpath)
-  test('mbt_get', find_program('test/mbt_get_test.sh'), args: [mbt_get_exe, mbt_torrent_exe], timeout: 20)
+  if get_option('tests')
+    test('mbt_get', find_program('test/mbt_get_test.sh'), args: [mbt_get_exe, mbt_torrent_exe], timeout: 20)
+  endif
 endif
 
 # Fuzz
@@ -263,4 +276,5 @@ if not ncurses_dep.found()
 endif
 if ncurses_dep.found() and libcurl_dep.found()
   executable('mbt-tui', 'tools/mbt-tui.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps + [ncurses_dep], install: true, install_rpath: mbt_rpath)
+endif
 endif

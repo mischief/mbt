@@ -28,6 +28,7 @@
 #include "mbt/infohash.h"
 #include "mbt/log.h"
 #include "mbt/magnet.h"
+#include "mbt/mbt_lua.h"
 #include "mbt/mbt.h"
 #include "mbt/metainfo.h"
 #include "mbt/peer.h"
@@ -4318,8 +4319,6 @@ ctx_gc(lua_State *L)
 	c->L = NULL;
 	return 0;
 }
-
-int luaopen_mbt(lua_State *L);
 
 /*
  * d:wait_nodes(n, ms [, steady_ms]): wait inside a coroutine until the node

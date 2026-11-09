@@ -5,6 +5,19 @@ with `meson setup build -Dlua=lua5.4`. The build makes `mbt.so` and installs
 it in `LIBDIR/lua/5.4`, or in `-Dlua-module-directory`. Point `LUA_CPATH` at
 it, for example `LUA_CPATH="$HOME/.local/lib64/lua/5.4/?.so;;"`.
 
+With `-Ddefault_library=static` or `both`, the build also installs
+`libmbt_lua.a`, `mbt/mbt_lua.h` and `mbt-lua.pc`, for a program with the
+module linked in. Link with `pkg-config --static --libs mbt-lua`, and
+register the module before the first `require`:
+
+```c
+luaL_requiref(L, "mbt", luaopen_mbt, 0);
+lua_pop(L, 1);
+```
+
+`-Devent_backend=poll -Ddns_backend=blocking` needs no library other than
+libmd, libcurl and Lua.
+
 ## Example
 
 ```lua
