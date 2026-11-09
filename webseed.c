@@ -60,6 +60,8 @@ struct mbt_webseed {
 	struct mbt_http_range *req;
 	STAILQ_HEAD(, ready_piece) ready;
 	int ready_count;
+	unsigned failures;          /* since the last good piece */
+	char error[MBT_WEBSEED_ERROR_MAX];
 };
 
 struct mbt_webseed_set {
@@ -123,7 +125,25 @@ static void
 webseed_drop(struct mbt_webseed *w, const char *why)
 {
 	mbt_log_warn(MBT_LOG_TORRENT, "web seed %s dropped: %s", w->base, why);
+	snprintf(w->error, sizeof(w->error), "dropped: %s", why);
 	w->dropped = 1;
+}
+
+/* Log the first failure in a row at warn, the rest at debug. */
+static void
+webseed_fail(struct mbt_webseed *w, int status, const char *reason)
+{
+	if (reason == NULL || *reason == '\0')
+		reason = status < 0 ? strerror(-status) : NULL;
+	if (reason != NULL)
+		snprintf(w->error, sizeof(w->error), "%s", reason);
+	else
+		snprintf(w->error, sizeof(w->error), "HTTP status %d", status);
+	if (w->failures++ == 0)
+		mbt_log_warn(MBT_LOG_TORRENT, "web seed %s: %s", w->url, w->error);
+	else
+		mbt_log_debug(MBT_LOG_TORRENT, "web seed %s: %s (%u in a row)", w->url,
+		              w->error, w->failures);
 }
 
 static void
@@ -221,7 +241,7 @@ webseed_data(const void *data, size_t len, void *arg)
 }
 
 static void
-webseed_done(int status, unsigned retry_after, void *arg)
+webseed_done(int status, unsigned retry_after, const char *reason, void *arg)
 {
 	struct mbt_webseed *w = arg;
 
@@ -237,7 +257,7 @@ webseed_done(int status, unsigned retry_after, void *arg)
 	if (status == 404 || status == 410) {
 		webseed_drop(w, "file not found");
 	} else {
-		mbt_log_info(MBT_LOG_TORRENT, "web seed %s: status %d", w->base, status);
+		webseed_fail(w, status, reason);
 		webseed_back_off(w, retry_after);
 	}
 	set_schedule_flush(w->set);
@@ -310,6 +330,7 @@ webseed_start(struct mbt_webseed *w)
 		w->req = NULL;
 		session_webseed_release(s);
 		webseed_release(w);
+		webseed_fail(w, rv, NULL);
 		webseed_back_off(w, 0);
 	}
 }
@@ -366,6 +387,10 @@ webseed_commit_ready(struct mbt_webseed *w)
 			return 0;
 		}
 		mbt_backoff_reset(&w->backoff);
+		if (w->failures > 0)
+			mbt_log_info(MBT_LOG_TORRENT, "web seed %s: ok after %u failures", w->url,
+			             w->failures);
+		w->failures = 0;
 		if (!w->buf)
 			w->buf = r->buf;
 		else
@@ -472,7 +497,9 @@ webseed_set_add(struct mbt_webseed_set *set, const char *url)
 		return -ENOSPC;
 	if ((w = calloc(1, sizeof(*w))) == NULL)
 		return -ENOMEM;
-	mbt_backoff_init(&w->backoff, BACKOFF_MIN_USEC, BACKOFF_MAX_USEC, 200, 25);
+	mbt_backoff_init(&w->backoff, set->policy.retry_min_ms ?
+	                 set->policy.retry_min_ms * 1000ULL : BACKOFF_MIN_USEC,
+	                 BACKOFF_MAX_USEC, 200, 25);
 	if ((w->base = strdup(url)) == NULL) {
 		free(w);
 		return -ENOMEM;
@@ -550,8 +577,8 @@ webseed_set_count(const struct mbt_webseed_set *set)
 	return set ? set->count : 0;
 }
 
-const char *
-webseed_set_url(const struct mbt_webseed_set *set, int idx)
+static const struct mbt_webseed *
+set_nth(const struct mbt_webseed_set *set, int idx)
 {
 	const struct mbt_webseed *w;
 
@@ -559,8 +586,32 @@ webseed_set_url(const struct mbt_webseed_set *set, int idx)
 		return NULL;
 	SLIST_FOREACH(w, &set->list, entry)
 		if (idx-- == 0)
-			return w->base;
+			return w;
 	return NULL;
+}
+
+const char *
+webseed_set_url(const struct mbt_webseed_set *set, int idx)
+{
+	const struct mbt_webseed *w = set_nth(set, idx);
+
+	return w ? w->base : NULL;
+}
+
+unsigned
+webseed_set_failures(const struct mbt_webseed_set *set, int idx)
+{
+	const struct mbt_webseed *w = set_nth(set, idx);
+
+	return w ? w->failures : 0;
+}
+
+const char *
+webseed_set_error(const struct mbt_webseed_set *set, int idx)
+{
+	const struct mbt_webseed *w = set_nth(set, idx);
+
+	return w && w->error[0] ? w->error : NULL;
 }
 
 int

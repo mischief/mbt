@@ -51,6 +51,7 @@ struct xfer {
 	bool accepted;               /* the status and range are right */
 	bool stopped;                /* the data callback said stop */
 	unsigned retry_after;
+	char error[CURL_ERROR_SIZE];
 };
 
 struct sock {
@@ -167,6 +168,7 @@ xfer_cleanup(struct xfer *x)
 static void
 range_finish(struct xfer *x, CURLcode result)
 {
+	const char *reason = NULL;
 	long status = 0;
 	int rv;
 
@@ -181,8 +183,16 @@ range_finish(struct xfer *x, CURLcode result)
 		rv = (int)status;
 	else
 		rv = -EIO;
+	if (rv == -ECANCELED || rv > 0)
+		reason = NULL;
+	else if (result != CURLE_OK)
+		reason = x->error[0] ? x->error : curl_easy_strerror(result);
+	else if (!x->accepted)
+		reason = "reply without the asked range";
+	else
+		reason = "short reply";
 	xfer_cleanup(x);
-	x->rdone(rv, x->retry_after, x->cb_arg);
+	x->rdone(rv, x->retry_after, reason, x->cb_arg);
 	free(x);
 }
 
@@ -208,6 +218,22 @@ xfer_finish(struct xfer *x, bool ok)
 	free(x);
 }
 
+/* Name only the host: a tracker URL can hold a passkey. */
+static void
+log_failure(struct xfer *x, CURLcode result)
+{
+	CURLU *u = curl_url();
+	char *url = NULL, *host = NULL;
+
+	curl_easy_getinfo(x->easy, CURLINFO_EFFECTIVE_URL, &url);
+	if (u != NULL && url != NULL && curl_url_set(u, CURLUPART_URL, url, 0) == CURLUE_OK)
+		curl_url_get(u, CURLUPART_HOST, &host, 0);
+	mbt_log_warn(MBT_LOG_TRACKER, "http %s: %s", host ? host : "?",
+	             x->error[0] ? x->error : curl_easy_strerror(result));
+	curl_free(host);
+	curl_url_cleanup(u);
+}
+
 static void
 drain(struct mbt_http_curl *c)
 {
@@ -222,8 +248,8 @@ drain(struct mbt_http_curl *c)
 		CURLcode result = msg->data.result;
 
 		curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&x);
-		if (result != CURLE_OK)
-			mbt_log_warn(MBT_LOG_TRACKER, "http: %s", curl_easy_strerror(result));
+		if (result != CURLE_OK && !x->rdone)
+			log_failure(x, result);
 		if (x->rdone)
 			range_finish(x, result);
 		else
@@ -450,6 +476,7 @@ mbt_http_curl_range_fn(const struct mbt_http_range_request *req, mbt_http_data_f
 	curl_easy_setopt(x->easy, CURLOPT_URL, req->url);
 	curl_easy_setopt(x->easy, CURLOPT_RANGE, range);
 	curl_easy_setopt(x->easy, CURLOPT_PRIVATE, x);
+	curl_easy_setopt(x->easy, CURLOPT_ERRORBUFFER, x->error);
 	curl_easy_setopt(x->easy, CURLOPT_WRITEFUNCTION, range_write_cb);
 	curl_easy_setopt(x->easy, CURLOPT_WRITEDATA, x);
 	curl_easy_setopt(x->easy, CURLOPT_HEADERFUNCTION, header_cb);
@@ -509,6 +536,7 @@ mbt_http_curl_fn(struct mbt_http_request *req, mbt_http_done_fn done, void *done
 	x->done_arg = done_arg;
 	curl_easy_setopt(x->easy, CURLOPT_URL, req->url);
 	curl_easy_setopt(x->easy, CURLOPT_PRIVATE, x);
+	curl_easy_setopt(x->easy, CURLOPT_ERRORBUFFER, x->error);
 	curl_easy_setopt(x->easy, CURLOPT_WRITEFUNCTION, write_cb);
 	curl_easy_setopt(x->easy, CURLOPT_WRITEDATA, x);
 	curl_easy_setopt(x->easy, CURLOPT_TIMEOUT, HTTP_TIMEOUT_SEC);

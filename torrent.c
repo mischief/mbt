@@ -1586,6 +1586,18 @@ mbt_torrent_webseed(struct mbt_torrent *t, int idx)
 	return webseed_set_url(t->webseeds, idx);
 }
 
+unsigned
+mbt_torrent_webseed_failures(struct mbt_torrent *t, int idx)
+{
+	return webseed_set_failures(t->webseeds, idx);
+}
+
+const char *
+mbt_torrent_webseed_error(struct mbt_torrent *t, int idx)
+{
+	return webseed_set_error(t->webseeds, idx);
+}
+
 uint64_t
 mbt_torrent_webseed_bytes(struct mbt_torrent *t)
 {

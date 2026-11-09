@@ -86,6 +86,8 @@ uint64_t webseed_set_bytes(const struct mbt_webseed_set *set);
 int webseed_set_busy(const struct mbt_webseed_set *set);
 int webseed_set_count(const struct mbt_webseed_set *set);
 const char *webseed_set_url(const struct mbt_webseed_set *set, int idx);
+unsigned webseed_set_failures(const struct mbt_webseed_set *set, int idx);
+const char *webseed_set_error(const struct mbt_webseed_set *set, int idx);
 
 struct mbt_session *torrent_session(struct mbt_torrent *t);
 int torrent_set_source(struct mbt_torrent *t, const void *data, size_t len);

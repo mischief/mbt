@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@
 #include "mbt/event.h"
 #include "mbt/http_curl.h"
 #include "mbt/infohash.h"
+#include "mbt/log.h"
 #include "mbt/metainfo.h"
 #include "mbt/session.h"
 #include "mbt/storage.h"
@@ -83,6 +85,11 @@ serve_one(int fd)
 			return;
 		got += (size_t)n;
 		req[got] = '\0';
+		/* A TLS hello: answer in plain text, so the client fails at once. */
+		if (req[0] == 0x16) {
+			send_str(fd, "HTTP/1.1 400 Bad Request\r\n\r\n");
+			return;
+		}
 		if (strstr(req, "\r\n\r\n"))
 			break;
 	}
@@ -366,7 +373,7 @@ fake_finish(struct fake *f, int status)
 	fake_active--;
 	if (status == 206 && f->data(data + f->offset, f->length, f->arg) != 0)
 		status = -ECANCELED;
-	f->done(status, 0, f->arg);
+	f->done(status, 0, NULL, f->arg);
 }
 
 static struct mbt_session *
@@ -600,7 +607,7 @@ test_lazy_claim(void)
 	assert(a->data(data + PIECE_LEN, 1, a->arg) != 0);
 	a->active = 0;
 	fake_active--;
-	a->done(-ECANCELED, 0, a->arg);
+	a->done(-ECANCELED, 0, NULL, a->arg);
 	steps(5);
 	assert(mbt_torrent_have_count(t) == 1);
 
@@ -646,7 +653,7 @@ test_ready_full(void)
 
 	fakes[0].active = 0;
 	fake_active--;
-	fakes[0].done(-ECANCELED, 0, fakes[0].arg);
+	fakes[0].done(-ECANCELED, 0, NULL, fakes[0].arg);
 
 	for (int i = 0; i < 50 && !mbt_torrent_complete(t); i++) {
 		steps(5);
@@ -661,7 +668,7 @@ test_ready_full(void)
 			first_run += f->length;
 			f->active = 0;
 			fake_active--;
-			f->done(rv ? -ECANCELED : 206, 0, f->arg);
+			f->done(rv ? -ECANCELED : 206, 0, NULL, f->arg);
 			if (rv)
 				first_run = mbt_torrent_webseed_bytes(t);
 		}
@@ -672,6 +679,111 @@ test_ready_full(void)
 	free(benc);
 	mbt_session_free(s);
 	mbt_storage_memory_destroy(m);
+}
+
+/* --- Failure text and log levels --- */
+
+static int log_warns, log_debugs, log_infos;
+static char log_last[512];
+
+static void
+log_capture(enum mbt_log_level level, enum mbt_log_component comp, const char *fmt,
+            va_list ap, void *arg)
+{
+	char msg[512];
+
+	(void)comp; (void)arg;
+	vsnprintf(msg, sizeof(msg), fmt, ap);
+	if (strncmp(msg, "web seed ", 9) != 0)
+		return;
+	log_warns += level == MBT_LOG_WARN;
+	log_debugs += level == MBT_LOG_DEBUG;
+	log_infos += level == MBT_LOG_INFO;
+	snprintf(log_last, sizeof(log_last), "%s", msg);
+}
+
+static struct fake *
+fake_wait_one(void)
+{
+	struct fake *f = NULL;
+
+	for (int i = 0; i < 100 && (f = fake_active_one()) == NULL; i++)
+		mbt_ev_step(ev, 10);
+	assert(f != NULL);
+	return f;
+}
+
+static void
+fake_fail(struct fake *f, int status, const char *reason)
+{
+	f->active = 0;
+	fake_active--;
+	f->done(status, 0, reason, f->arg);
+}
+
+/* The first failure in a row warns with the reason, the next ones are debug. */
+static void
+test_failure_log(void)
+{
+	static const struct mbt_webseed_policy p = {.mode = MBT_WEBSEED_FALLBACK,
+	    .run_min = PIECE_LEN, .run_max = PIECE_LEN, .retry_min_ms = 20};
+	struct mbt_storage_memory *m = mbt_storage_memory_new();
+	struct mbt_session *s = fake_session(1, m, &p);
+	struct mbt_torrent *t;
+
+	fake_reset();
+	log_warns = log_debugs = log_infos = 0;
+	mbt_log_set(log_capture, NULL);
+	mbt_log_set_debug(MBT_LOG_TORRENT);
+	assert(mbt_session_add_torrent_buf(s, enc, enc_len, NULL, &t) == 0);
+	assert(mbt_torrent_add_webseed(t, "http://a/x") == 0);
+	assert(mbt_torrent_webseed_error(t, 0) == NULL);
+
+	fake_fail(fake_wait_one(), -EIO, "certificate problem");
+	assert(log_warns == 1 && strstr(log_last, "http://a/x: certificate problem"));
+	assert(mbt_torrent_webseed_failures(t, 0) == 1);
+	assert(strcmp(mbt_torrent_webseed_error(t, 0), "certificate problem") == 0);
+
+	fake_fail(fake_wait_one(), 503, NULL);
+	assert(log_warns == 1 && log_debugs == 1);
+	assert(mbt_torrent_webseed_failures(t, 0) == 2);
+	assert(strcmp(mbt_torrent_webseed_error(t, 0), "HTTP status 503") == 0);
+
+	fake_fail(fake_wait_one(), -ETIMEDOUT, NULL);
+	assert(strcmp(mbt_torrent_webseed_error(t, 0), strerror(ETIMEDOUT)) == 0);
+
+	fake_finish(fake_wait_one(), 206);
+	steps(5);
+	assert(log_infos == 1 && strstr(log_last, "ok after 3 failures"));
+	assert(mbt_torrent_webseed_failures(t, 0) == 0);
+	assert(mbt_torrent_webseed_error(t, 0) != NULL);
+
+	mbt_log_set(NULL, NULL);
+	mbt_log_set_debug(0);
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(m);
+}
+
+/* libcurl's own text reaches the web seed: TLS to a plain HTTP server. */
+static void
+test_curl_reason(void)
+{
+	static const struct mbt_webseed_policy p = {.mode = MBT_WEBSEED_FALLBACK,
+	    .run_min = PIECE_LEN, .run_max = PIECE_LEN};
+	struct run r;
+	char u[128];
+	const char *e;
+
+	run_start(&r, enc, enc_len, &p);
+	snprintf(u, sizeof(u), "https://127.0.0.1:%hu/good/", http_port);
+	assert(mbt_torrent_add_webseed(r.t, u) == 0);
+	for (int i = 0; i < WAIT_STEPS && mbt_torrent_webseed_failures(r.t, 0) == 0; i++)
+		mbt_ev_step(ev, 10);
+	assert(mbt_torrent_webseed_failures(r.t, 0) == 1);
+	assert((e = mbt_torrent_webseed_error(r.t, 0)) != NULL);
+	assert(strcmp(e, strerror(EIO)) != 0 && strlen(e) > 0);
+	printf("webseed: TLS failure text: %s\n", e);
+	run_end(&r);
 }
 
 int
@@ -704,6 +816,8 @@ main(void)
 	test_peer_wins();
 	test_lazy_claim();
 	test_ready_full();
+	test_failure_log();
+	test_curl_reason();
 
 	mbt_ev_destroy(ev);
 	kill(server, SIGTERM);

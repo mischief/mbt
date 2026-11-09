@@ -146,6 +146,9 @@ MBT_API int mbt_torrent_webseed_requests(struct mbt_torrent *t); /* web seed req
 MBT_API int mbt_torrent_webseed_waiting(struct mbt_torrent *t);
 MBT_API int mbt_torrent_webseed_count(struct mbt_torrent *t);
 MBT_API const char *mbt_torrent_webseed(struct mbt_torrent *t, int idx);
+/* Failures in a row of web seed idx, and the text of its last failure or drop. */
+MBT_API unsigned mbt_torrent_webseed_failures(struct mbt_torrent *t, int idx);
+MBT_API const char *mbt_torrent_webseed_error(struct mbt_torrent *t, int idx); /* or NULL */
 MBT_API int mbt_torrent_peer_count(struct mbt_torrent *t);
 MBT_API struct mbt_peer *mbt_torrent_peer_at(struct mbt_torrent *t, int idx);
 MBT_API int mbt_torrent_has_piece(struct mbt_torrent *t, uint32_t piece);

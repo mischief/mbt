@@ -23,7 +23,11 @@ struct mbt_webseed_policy {
 	/* One range request takes 5% of the file, within these. 0 = 4 MiB and 64 MiB. */
 	uint64_t run_min;
 	uint64_t run_max;
+	uint32_t retry_min_ms;      /* first wait after a failure; 0 = 5 s */
 };
+
+/* Room for the text of the last web seed failure, with its NUL. */
+#define MBT_WEBSEED_ERROR_MAX 256
 
 /* One byte range of the file at url. total is the file size. */
 struct mbt_http_range_request {
@@ -40,10 +44,12 @@ typedef int (*mbt_http_data_fn)(const void *data, size_t len, void *arg);
 
 /*
  * status is 206 after all bytes of the range, a negative errno, or another
- * HTTP status. retry_after is a Retry-After value in seconds, or 0.
- * Runs once, unless the caller cancels first. It can start a new request.
+ * HTTP status. retry_after is a Retry-After value in seconds, or 0. reason
+ * is the text of a failure, such as a TLS error, or NULL. Runs once, unless
+ * the caller cancels first. It can start a new request.
  */
-typedef void (*mbt_http_range_done_fn)(int status, unsigned retry_after, void *arg);
+typedef void (*mbt_http_range_done_fn)(int status, unsigned retry_after, const char *reason,
+                                       void *arg);
 
 /*
  * Start a transfer. On success, *out identifies it until done runs. Accept a

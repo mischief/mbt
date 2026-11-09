@@ -1,4 +1,4 @@
-.Dd November 6, 2026
+.Dd November 8, 2026
 .Dt MBT_WEBSEED 3
 .Os
 .Sh NAME
@@ -6,6 +6,8 @@
 .Nm mbt_torrent_webseed_bytes ,
 .Nm mbt_torrent_webseed_requests ,
 .Nm mbt_torrent_webseed_waiting ,
+.Nm mbt_torrent_webseed_failures ,
+.Nm mbt_torrent_webseed_error ,
 .Nm mbt_http_curl_range_fn ,
 .Nm mbt_http_curl_range_cancel ,
 .Nm mbt_http_curl_set_ca ,
@@ -21,6 +23,10 @@
 .Fn mbt_torrent_webseed_requests "struct mbt_torrent *t"
 .Ft int
 .Fn mbt_torrent_webseed_waiting "struct mbt_torrent *t"
+.Ft unsigned
+.Fn mbt_torrent_webseed_failures "struct mbt_torrent *t" "int idx"
+.Ft const char *
+.Fn mbt_torrent_webseed_error "struct mbt_torrent *t" "int idx"
 .In mbt/http_curl.h
 .Ft int
 .Fn mbt_http_curl_set_ca "struct mbt_http_curl *c" "const void *pem" "size_t len"
@@ -118,7 +124,29 @@ slot.
 .Sh FAILURES
 A hash mismatch, or HTTP status 404 or 410, drops the URL for the session.
 Other failures wait from 5 seconds up to 5 minutes, and honor Retry-After.
+.Fa retry_min_ms
+in the policy sets the first wait.
 A dropped URL does not fail the torrent.
+.Pp
+The
+.Fa http_range
+hook gives the done callback a reason, such as the text of a TLS error, or
+.Dv NULL .
+The first failure in a row logs a warning with the URL and the reason.
+The next failures log at debug level.
+The first good piece after failures logs at info level.
+.Pp
+.Fn mbt_torrent_webseed_failures
+returns the failures in a row of web seed
+.Fa idx .
+The index is the same as for
+.Fn mbt_torrent_webseed ,
+from 0 to one less than
+.Fn mbt_torrent_webseed_count .
+.Fn mbt_torrent_webseed_error
+returns the text of its last failure or drop, or
+.Dv NULL .
+The text stays after a good piece.
 .Sh RETURN VALUES
 .Fn mbt_torrent_add_webseed
 returns 0, or
