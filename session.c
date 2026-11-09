@@ -1612,13 +1612,7 @@ mbt_session_default(struct mbt_session **out, const char *path)
 	struct mbt_ev *ev;
 	int rv;
 
-#ifdef HAVE_SD_EVENT
-	rv = mbt_ev_sd_new(&ev);
-#elif defined(HAVE_LIBEVENT)
-	rv = mbt_ev_libevent_new(&ev);
-#else
-return -ENOSYS; /* no built-in backend */
-#endif
+	rv = mbt_ev_new_default(&ev);
 	if (rv < 0)
 		return rv;
 

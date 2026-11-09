@@ -24,17 +24,13 @@
 .Ft int
 .Fn mbt_ev_new_default "struct mbt_ev **out"
 .Ft int
-.Op "HAVE_SD_EVENT"
 .Fn mbt_ev_sd_new "struct mbt_ev **out"
 .Ft int
-.Op "HAVE_SD_EVENT"
 .Cm "struct sd_event *"
 .Fn mbt_ev_sd_new_from "struct mbt_ev **out" "struct sd_event *loop"
 .Ft int
-.Op "HAVE_LIBEVENT"
 .Fn mbt_ev_libevent_new "struct mbt_ev **out"
 .Ft int
-.Op "HAVE_LIBEVENT"
 .Cm "struct event_base *"
 .Fn mbt_ev_libevent_new_from "struct mbt_ev **out" "struct event_base *base"
 .Ft int
@@ -60,7 +56,10 @@ The event loop abstraction provides platform-independent async I/O and timer sup
 Callers select a backend at compile time via Meson or supply their own event base.
 .Pp
 .Fn mbt_ev_new_default
-creates an event loop using whichever backend is compiled in.
+creates an event loop with the backend that libmbt is built with:
+sd-event, libevent, or the poll backend.
+The header declares all backend functions.
+A function for a backend that libmbt is not built with does not link.
 .Fn mbt_ev_sd_new
 uses sd-event (systemd event loop) when available;
 .Fn mbt_ev_libevent_new

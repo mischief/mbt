@@ -396,7 +396,6 @@ mbt_http_curl_free(void *arg)
 int
 mbt_http_curl_set_ca(struct mbt_http_curl *c, const void *pem, size_t len)
 {
-#if LIBCURL_VERSION_NUM >= 0x074d00
 	void *copy = malloc(len);
 
 	if (copy == NULL)
@@ -406,10 +405,6 @@ mbt_http_curl_set_ca(struct mbt_http_curl *c, const void *pem, size_t len)
 	c->ca = copy;
 	c->ca_len = len;
 	return 0;
-#else
-	(void)c; (void)pem; (void)len;
-	return -ENOTSUP;
-#endif
 }
 
 void
@@ -431,15 +426,11 @@ mbt_http_curl_set_max_host_conns(struct mbt_http_curl *c, long n)
 static void
 xfer_set_ca(struct xfer *x)
 {
-#if LIBCURL_VERSION_NUM >= 0x074d00
 	if (x->c->ca != NULL) {
 		struct curl_blob blob = {x->c->ca, x->c->ca_len, CURL_BLOB_NOCOPY};
 
 		curl_easy_setopt(x->easy, CURLOPT_CAINFO_BLOB, &blob);
 	}
-#else
-	(void)x;
-#endif
 }
 
 int
@@ -544,10 +535,8 @@ mbt_http_curl_fn(struct mbt_http_request *req, mbt_http_done_fn done, void *done
 	curl_easy_setopt(x->easy, CURLOPT_MAXREDIRS, HTTP_MAX_REDIRECTS);
 	curl_easy_setopt(x->easy, CURLOPT_NOSIGNAL, 1L);
 	curl_easy_setopt(x->easy, CURLOPT_USERAGENT, HTTP_USER_AGENT);
-#if LIBCURL_VERSION_NUM >= 0x075500
 	curl_easy_setopt(x->easy, CURLOPT_PROTOCOLS_STR, "http,https");
 	curl_easy_setopt(x->easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-#endif
 	if (req->method != NULL && strcmp(req->method, "POST") == 0) {
 		curl_easy_setopt(x->easy, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req->body_len);
 		curl_easy_setopt(x->easy, CURLOPT_COPYPOSTFIELDS, req->body != NULL ? req->body : "");

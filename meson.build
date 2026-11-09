@@ -132,6 +132,7 @@ bt_src = [
   'infohash.c',
   'log.c',
   'log_syslog.c',
+  'ev_default.c',
   'ev_poll.c',
   'ratelimit.c',
   'holepunch.c',
@@ -176,7 +177,7 @@ _verscript = '-Wl,--version-script=' + meson.current_source_dir() / 'libmbt.map'
 libmbt_link_args = cc.has_link_argument(_verscript) ? [_verscript] : []
 libmbt_link_depends = libmbt_link_args.length() > 0 ? files('libmbt.map') : []
 
-libcurl_dep = dependency('libcurl', required: get_option('curl'))
+libcurl_dep = dependency('libcurl', version: '>= 7.85', required: get_option('curl'))
 if libcurl_dep.found()
   bt_src += 'http_curl.c'
   deps += libcurl_dep
@@ -201,6 +202,7 @@ install_headers(
   'mbt/dht.h',
   'mbt/ed25519.h',
   'mbt/event.h',
+  'mbt/export.h',
   'mbt/hex.h',
   'mbt/http_curl.h',
   'mbt/holepunch.h',
@@ -211,6 +213,7 @@ install_headers(
   'mbt/metainfo.h',
   'mbt/pack.h',
   'mbt/peer.h',
+  'mbt/peer_source.h',
   'mbt/peerdb.h',
   'mbt/pcp.h',
   'mbt/picker.h',
@@ -228,6 +231,11 @@ install_headers(
 
 pkg = import('pkgconfig')
 pkg.generate(libmbt, name: 'mbt', description: 'BitTorrent library')
+if get_option('tests')
+  test('install', find_program('test/install_test.sh'),
+       args: [find_program('meson'), meson.project_build_root()] + cc.cmd_array(),
+       timeout: 60)
+endif
 endif
 
 # Tests
