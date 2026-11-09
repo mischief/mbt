@@ -735,7 +735,7 @@ static bool opt_bool(lua_State *L, int idx, const char *name, bool def);
 static void fdwaits_free(struct cctx *c);
 static lua_Integer opt_int(lua_State *L, int idx, const char *name, lua_Integer def);
 
-/* Read opts.webseed = {mode =, no_peer_delay_ms =, low_rate_delay_ms =, low_rate =}. */
+/* Read opts.webseed = {mode =, no_peer_delay_ms =, ..., retry_min_ms =}. */
 static void
 opt_webseed(lua_State *L, int idx, struct mbt_webseed_policy *p)
 {
@@ -754,6 +754,7 @@ opt_webseed(lua_State *L, int idx, struct mbt_webseed_policy *p)
 		p->low_rate = (uint64_t)opt_int(L, t, "low_rate", 64 * 1024);
 		p->run_min = (uint64_t)opt_int(L, t, "run_min", 0);
 		p->run_max = (uint64_t)opt_int(L, t, "run_max", 0);
+		p->retry_min_ms = (uint32_t)opt_int(L, t, "retry_min_ms", 0);
 	}
 	lua_pop(L, 1);
 }
@@ -1924,7 +1925,7 @@ l_add_tracker(lua_State *L)
 }
 
 /* t:add_peer(addr, port[, utp]) */
-/* t:webseeds(): the web seed URLs. */
+/* t:webseeds(): {url =, failures =, error =} for each web seed. */
 static int
 l_webseeds(lua_State *L)
 {
@@ -1933,7 +1934,10 @@ l_webseeds(lua_State *L)
 
 	lua_createtable(L, n, 0);
 	for (int i = 0; i < n; i++) {
-		lua_pushstring(L, mbt_torrent_webseed(t, i));
+		lua_createtable(L, 0, 3);
+		SET_STR("url", mbt_torrent_webseed(t, i));
+		SET_INT("failures", mbt_torrent_webseed_failures(t, i));
+		SET_STR("error", mbt_torrent_webseed_error(t, i));
 		lua_rawseti(L, -2, i + 1);
 	}
 	return 1;

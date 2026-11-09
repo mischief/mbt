@@ -244,7 +244,8 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
   the torrent, or `dht = true` to run them past `dht_torrents = false`.
   `s:dht()` calls still work for it.
 - `t:add_webseed(url)` adds a BEP 19 web seed, for a single-file torrent.
-  `t:webseeds()` lists them.
+  `t:webseeds()` lists them as tables with `url`, `failures` (failures in
+  a row) and `error` (the text of the last failure or drop, or nil).
   `t:webseed_bytes()` returns the bytes from web seeds.
 - `t:add_peer(addr, port[, utp])`.
 - `t:set_upload_rate(n)`, `t:set_download_rate(n)`.

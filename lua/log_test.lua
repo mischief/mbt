@@ -79,6 +79,37 @@ mbt.run(function()
 	mbt.sleep(50)
 	assert(calls > 1 and #got == calls - 1)
 
+	-- A web seed that refuses: one warning, and the text in t:webseeds().
+	got = {}
+	mbt.log{level = "warn", fn = sink}
+	local file = tmp .. "/ws/data.bin"
+	assert(os.execute("mkdir -p " .. tmp .. "/ws " .. tmp .. "/empty"))
+	local fh = assert(io.open(file, "wb"))
+	fh:write(string.rep("w", 40000))
+	fh:close()
+	local tor = assert(mbt.create(file, {piece_length = 16384}))
+	local ws <close> = assert(mbt.session{dir = tmp .. "/empty", port = 0, dht = false,
+	    lsd = false, webseed = {mode = "always", retry_min_ms = 20}})
+	local wt = assert(ws:add_torrent_buf(tor))
+	assert(wt:add_webseed("http://127.0.0.1:1/data.bin"))
+	local w
+	start = mbt.now_ms()
+	repeat
+		mbt.sleep(20)
+		w = wt:webseeds()[1]
+	until w.failures >= 2 or mbt.now_ms() - start > 5000
+	assert(w.url == "http://127.0.0.1:1/data.bin" and w.failures >= 2, w.failures)
+	assert(type(w.error) == "string" and #w.error > 0)
+	mbt.sleep(20)
+	local warns = 0
+	for _, x in ipairs(got) do
+		if x.msg:find("web seed http://127.0.0.1:1/data.bin", 1, true) then
+			assert(x.level == "warn" and x.comp == "torrent")
+			warns = warns + 1
+		end
+	end
+	assert(warns == 1, warns)
+
 	-- false stops it.
 	mbt.log(false)
 	got = {}
