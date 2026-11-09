@@ -14,3 +14,4 @@ build-*
 *.torrent
 *.bin
 .claude/
+*.bak
