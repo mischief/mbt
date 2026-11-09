@@ -73,16 +73,13 @@ removed torrent.
     Fallback trackers are not saved.
   - `dht_max_stored`: infohashes the session's DHT node stores (default 64).
   - `dht_send_rate`: queries per second from the session's DHT node (default 50).
-  - `dht_max_lookups`: lookups at once in the session's DHT node, up to 256
-    (default 8). The session's torrents share them with `s:dht()` calls, and
-    wait for a free one.
-  - `dht_session_lookups`: lookups the session's torrents run at once (default
-    3/4 of `dht_max_lookups`). The rest stay free for `s:dht()` calls.
+  - `dht_session_lookups`: lookups the session's torrents run at once
+    (default 6). Seeds look up in the background, behind downloads and
+    `s:dht()` calls.
   - `dht_node_timeout_ms`: how long a lookup waits for a node before it counts
     it as silent (default 2000).
   - `dht_query_timeout_ms`: how long a `d:query` of the session's node waits
     for a reply (default 5000).
-  - `dht_wait_ms`: `wait_ms` of the `s:dht()` handle (default 0).
   - `dht_state`: a string from `d:export()`, for the session's DHT node.
   - `dht_torrents`: `false` to run no DHT lookup or announce for the
     torrents, unless an add sets `dht = true` (default `true`).
@@ -287,15 +284,16 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 ## DHT
 
 `mbt.dht{port = 0, id = hex, verify = fn, peer_ttl = 7200, max_stored = 64,
-max_items = 64, send_rate = 50, max_lookups = 8, node_timeout_ms = 2000, query_timeout_ms = 5000,
-wait_ms = 0, state = s}` makes a DHT node on
+max_items = 64, send_rate = 50, node_timeout_ms = 2000, query_timeout_ms = 5000,
+state = s}` makes a DHT node on
 its own, with no session. `port` 0 binds a free port. `id` is 40 hex digits,
 and the default comes from the machine and port. `state` is a string from
-`d:export()`: the node takes its id, unless `id` is set, and its nodes. `max_lookups` is how many lookups run at
-once, up to 256: each get_peers, search and publish takes one. `node_timeout_ms` is how long a lookup waits for a node
+`d:export()`: the node takes its id, unless `id` is set, and its nodes.
+Each get_peers, search and publish starts its own lookup, so the caller
+decides how many run at once. They share the `send_rate` budget, oldest
+first. `node_timeout_ms` is how long a lookup waits for a node
 before it counts it as silent. `query_timeout_ms` is how long `d:query`
-waits for a reply. `wait_ms` is how long a call waits for a free
-lookup slot; see below. `verify` is `function(k, sig, payload)` for
+waits for a reply. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
 the node checks the ed25519 signature itself.
@@ -310,13 +308,17 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 - `d:bootstrap(addr, port)` sends find_node to a node.
 - `d:nodes()` returns the routing table: a list of tables with `id`, `addr`
   and `port`.
-- `d:get_peers(infohash)` waits inside a coroutine until the lookup ends, and
-  returns a list of tables with `addr` and `port`. It takes a lookup slot, as
-  below.
+- `d:get_peers(infohash [, opts])` waits inside a coroutine until the lookup
+  ends, and returns a list of tables with `addr` and `port`. `opts`:
+  `announce` (a port, or true for the UDP port that the nodes see) announces
+  at the end, and then a second value is the number of nodes told.
+  `background = true` puts the lookup behind the others. `timeout_ms` ends
+  the lookup early, with the peers found so far. `d:close()` ends the wait
+  with `nil, "dht closed"`.
 - `d:announce(infohash, port)` announces to the nodes that gave a token in a
   get_peers for this infohash in the last 5 minutes, and returns how many.
   With no such get_peers, it starts one that announces when it ends, and
-  returns 0. With each lookup slot in use, it returns nil and EBUSY.
+  returns 0.
 - `d:id()` returns our node id in hex.
 - `d:export()` returns our id and the nodes that answered us, as a string to
   save. Saved nodes go out in no reply until they answer again.
@@ -343,10 +345,8 @@ tokens and signatures. These calls use the local store:
   mutable item through `verify`, and returns its target.
 - `d:get(target)` returns a table with `v`, and `k` and `seq` if mutable.
 
-These calls use the network. Each waits inside a coroutine, and takes one of
-the `max_lookups` slots. When all are in use, a call waits for one up to
-`wait_ms`, first in, first out, then fails with `EBUSY`. With `wait_ms` 0 it
-fails at once. `d:close()` ends a wait with `nil, "dht closed"`. The calls:
+These calls use the network. Each waits inside a coroutine for its lookup.
+`d:close()` ends a wait with `nil, "dht closed"`. The calls:
 
 - `d:search(target)` returns `{v = value, raw = bytes}` for the immutable item
   with this target in hex, or `nil, "not found"`. `raw` is the bencoded value.

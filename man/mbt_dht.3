@@ -6,6 +6,8 @@
 .Nm mbt_dht_free ,
 .Nm mbt_dht_bootstrap ,
 .Nm mbt_dht_get_peers ,
+.Nm mbt_dht_find_peers ,
+.Nm mbt_dht_find_cancel ,
 .Nm mbt_dht_announce ,
 .Nm mbt_dht_node_count ,
 .Nm mbt_dht_foreach_node ,
@@ -40,6 +42,10 @@
 .Fn mbt_dht_bootstrap "struct mbt_dht *d" "const char *addr" "uint16_t port"
 .Ft int
 .Fn mbt_dht_get_peers "struct mbt_dht *d" "struct mbt_infohash *ih" "mbt_dht_peers_cb peers_cb" "mbt_dht_done_cb done_cb" "void *arg"
+.Ft int
+.Fn mbt_dht_find_peers "struct mbt_dht *d" "struct mbt_infohash *ih" "const struct mbt_dht_find_opts *opts" "mbt_dht_peers_cb peers_cb" "mbt_dht_find_done_cb done_cb" "void *arg" "struct mbt_dht_find **out"
+.Ft void
+.Fn mbt_dht_find_cancel "struct mbt_dht_find *f"
 .Ft int
 .Fn mbt_dht_announce "struct mbt_dht *d" "struct mbt_infohash *ih" "uint16_t listen_port"
 .Ft int
@@ -101,13 +107,12 @@ Announce again each hour.
 .Fa send_rate
 limits queries per second, by default 50.
 .Fa max_lookups
-sets how many lookups run at once, by default 8 and at most 256, about 13 KB
-each.
-Each get_peers, search and publish takes one.
+has no effect.
+It must be 0 to 256.
 .Fn mbt_dht_max_lookups
-returns that limit.
+returns it.
 .Fn mbt_dht_lookup_count
-returns how many run now.
+returns how many lookups run now.
 .Fa node_timeout_ms
 sets how long a lookup waits for a node before it counts the node as silent,
 by default 2000.
@@ -202,17 +207,64 @@ so the caller can free it after
 Sends a find_node request to a known node to populate the local routing table.
 .It Fn mbt_dht_get_peers
 Searches the DHT for peers associated with the given infohash.
+.It Fn mbt_dht_find_peers
+Searches for peers of
+.Fa ih ,
+as
+.Fn mbt_dht_get_peers
+does, with the options in
+.Fa opts ,
+which can be NULL:
+.Bl -tag -width 10
+.It Fa flags
+.Dv MBT_DHT_ANNOUNCE
+announces
+.Fa port
+to the closest nodes that gave a token, when the lookup ends.
+.Dv MBT_DHT_IMPLIED_PORT
+tells those nodes to take the UDP source port instead.
+.Dv MBT_DHT_BACKGROUND
+puts the lookup behind all foreground lookups.
+.It Fa timeout_ms
+ends the lookup this long after the call, with
+.Er ETIMEDOUT .
+0 sets no limit.
+.El
+.Pp
+.Fa done_cb
+gets the error, the number of peers found with repeats, and the number of
+nodes told.
+A freed node ends the lookup with
+.Er ECANCELED .
+With
+.Fa out
+set, the call stores a handle for
+.Fn mbt_dht_find_cancel ,
+valid until
+.Fa done_cb
+runs.
+.It Fn mbt_dht_find_cancel
+Stops a lookup.
+Its callbacks do not run again, and it announces to no node.
+It must not be called from a callback of the same lookup.
 .It Fn mbt_dht_announce
 Announces the caller's presence as a peer for the specified infohash.
 It tells the closest nodes that gave a token in a get_peers lookup for the
 infohash in the last 5 minutes, and returns how many.
-The node keeps the tokens of recent lookups, four times
-.Fn mbt_dht_max_lookups
-of them.
+The node keeps the tokens of the last 64 lookups.
 With no such lookup, it starts a get_peers lookup that announces when it ends,
 and returns 0.
-It returns -EBUSY when all lookup slots are in use.
 .El
+.Ss Lookups
+Each call starts one lookup, and the caller decides how many run at once.
+The lookups share the
+.Fa send_rate
+budget.
+The oldest foreground lookup sends first, then the next, then the background
+lookups in the same order.
+A lookup ends when the closest nodes have answered, or at its timeout.
+Callbacks run from the event loop, never inside the call that starts the
+lookup.
 .Pp
 A reply holds only nodes and peers that the asker can reach.
 An asker on loopback gets all of them.
@@ -243,11 +295,7 @@ An equal sequence number with the same value renews the item.
 .El
 .Sh NETWORK ITEMS (BEP 44 AND BEP 46)
 These calls send get and put to the nodes closest to the target.
-Each takes a lookup slot, and returns
-.Er EBUSY
-when all
-.Fa max_lookups
-slots are in use.
+Each starts a lookup.
 The callbacks must not free the node.
 .Bl -tag -width 12
 .It Fn mbt_dht_search_immutable

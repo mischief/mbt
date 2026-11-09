@@ -422,11 +422,10 @@ It starts a peer lookup for each incomplete torrent.
 .Pp
 The session runs at most
 .Fa dht_session_lookups
-lookups of its own at once, by default 3/4 of the node's
-.Fa max_lookups .
-The other slots stay free for calls to the node from
-.Fn mbt_session_dht .
+lookups of its own at once, by default 6.
 More torrents wait in a queue, downloads first.
+A seed looks up in the background, behind downloads and calls to the node from
+.Fn mbt_session_dht .
 .Pp
 Set
 .Fa dht

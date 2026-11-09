@@ -36,7 +36,7 @@ struct mbt_dht_config {
 	int max_items;              /* BEP 44 items stored, up to about 1.3 KB each; default 64 */
 	int peer_ttl;               /* seconds an announce lasts; default 7200 */
 	int send_rate;              /* queries per second; default 50 */
-	int max_lookups;            /* lookups at once, up to 256, about 13 KB each; default 8 */
+	int max_lookups;            /* no effect; 0 to 256 */
 	int node_timeout_ms;        /* then a node counts as silent in a lookup; default 2000 */
 	int query_timeout_ms;       /* then mbt_dht_query fails; default 5000 */
 	mbt_dht_verify_cb verify;   /* NULL = the built-in ed25519 check */
@@ -52,8 +52,47 @@ MBT_API void mbt_dht_free(struct mbt_dht *d);
 /* Bootstrap: send find_node to a known node to populate routing table */
 MBT_API int mbt_dht_bootstrap(struct mbt_dht *d, const char *addr, uint16_t port);
 
+/*
+ * Each call starts one lookup; the caller sets how many run at once. The
+ * oldest foreground lookup gets the send_rate budget first, then background.
+ * A lookup ends when the closest nodes answer, or at its timeout. Callbacks
+ * run from the event loop, never inside the call that starts the lookup.
+ */
+#define MBT_DHT_ANNOUNCE     (1u << 0) /* announce port when the lookup ends */
+#define MBT_DHT_IMPLIED_PORT (1u << 1) /* nodes take the UDP source port */
+#define MBT_DHT_BACKGROUND   (1u << 2) /* send after all foreground lookups */
+
+struct mbt_dht_find_opts {
+	unsigned flags;
+	uint16_t port;        /* with MBT_DHT_ANNOUNCE */
+	unsigned timeout_ms;  /* from the call; 0 = no limit */
+};
+
+/*
+ * The end of a find. err is 0, -ETIMEDOUT, or -ECANCELED when the node is
+ * freed first. peers is the number of peers found, with repeats. announced
+ * is the number of nodes told.
+ */
+typedef void (*mbt_dht_find_done_cb)(int err, int peers, int announced, void *arg);
+
+struct mbt_dht_find;
+
+/*
+ * Find peers for ih, and with MBT_DHT_ANNOUNCE, announce to the closest
+ * nodes that gave a token. opts can be NULL. *out, if not NULL, is a handle
+ * for mbt_dht_find_cancel, valid until done_cb runs.
+ */
+MBT_API int mbt_dht_find_peers(struct mbt_dht *d, struct mbt_infohash *ih,
+                               const struct mbt_dht_find_opts *opts,
+                               mbt_dht_peers_cb peers_cb, mbt_dht_find_done_cb done_cb,
+                               void *arg, struct mbt_dht_find **out);
+
+/* Stop a find. Its callbacks do not run again, and it announces to no node. */
+MBT_API void mbt_dht_find_cancel(struct mbt_dht_find *f);
+
 /* Look up peers for an infohash. Calls peers_cb for each discovered peer,
- * done_cb when the lookup is finished (may be NULL). */
+ * done_cb when the lookup is finished (may be NULL). A freed node calls no
+ * done_cb. */
 MBT_API int mbt_dht_get_peers(struct mbt_dht *d, struct mbt_infohash *ih,
                       mbt_dht_peers_cb peers_cb, mbt_dht_done_cb done_cb, void *arg);
 
@@ -61,7 +100,6 @@ MBT_API int mbt_dht_get_peers(struct mbt_dht *d, struct mbt_infohash *ih,
  * Announce to the K closest nodes that gave a token in a get_peers for this
  * infohash in the last 5 minutes. Returns the number of nodes told. With no
  * such get_peers, start one that announces when it ends, and return 0.
- * Returns -EBUSY when all lookup slots are in use.
  */
 MBT_API int mbt_dht_announce(struct mbt_dht *d, struct mbt_infohash *ih, uint16_t listen_port);
 
@@ -90,7 +128,7 @@ MBT_API int mbt_dht_node_count(struct mbt_dht *d);
 /* Port the DHT is listening on (useful with port=0) */
 MBT_API uint16_t mbt_dht_port(struct mbt_dht *d);
 
-/* Lookups at once: the max_lookups config, or the default. */
+/* The max_lookups config. It has no effect. */
 MBT_API int mbt_dht_max_lookups(struct mbt_dht *d);
 MBT_API int mbt_dht_lookup_count(struct mbt_dht *d); /* lookups running now */
 
@@ -167,7 +205,7 @@ typedef void (*mbt_dht_result_cb)(int err, int n, void *arg);
  * Ask the nodes closest to the target. found_cb gets each good item: an
  * immutable value that hashes to the target, or a mutable item with a good
  * signature and a higher seq than the one before. The last one is the newest.
- * -EBUSY when all max_lookups slots are in use. The callbacks must not free d.
+ * The callbacks must not free d.
  */
 MBT_API int mbt_dht_search_immutable(struct mbt_dht *d, const uint8_t target[20],
                                      mbt_dht_found_cb found_cb, mbt_dht_result_cb done_cb,

@@ -79,7 +79,7 @@ struct mbt_session_config {
 	struct mbt_dht_config dht;  /* for mbt_session_enable_dht; ev and port are ignored */
 	int dht_no_bootstrap;       /* no default node; use mbt_session_dht_bootstrap */
 	int dht_no_torrents;        /* no DHT lookups for torrents unless an add sets dht */
-	int dht_session_lookups;    /* lookups the session runs at once; 0 = 3/4 of max_lookups */
+	int dht_session_lookups;    /* lookups the session runs at once; 0 = 6 */
 
 	struct mbt_timers timers;  /* 0-initialized = all defaults */
 

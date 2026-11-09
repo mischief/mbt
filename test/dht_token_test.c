@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: ISC
 /*
  * mbt_dht_announce uses the tokens of a get_peers lookup after other lookups
- * reuse its slot. With no tokens, it does a get_peers lookup first.
+ * end. With no tokens, it does a get_peers lookup first.
  */
 #include <assert.h>
-#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -75,10 +74,8 @@ main(void)
 	int found;
 
 	assert(mbt_ev_new_default(&ev) == 0);
-	/* One lookup slot: each lookup reuses the slot of the one before. */
-	struct mbt_dht_config ca = {.ev = ev, .max_lookups = 1};
 	struct mbt_dht_config cb = {.ev = ev};
-	assert(mbt_dht_new(&a, &ca) == 0);
+	assert(mbt_dht_new(&a, &cb) == 0);
 	assert(mbt_dht_new(&b, &cb) == 0);
 	assert(mbt_dht_new(&c, &cb) == 0);
 	assert(mbt_dht_bootstrap(a, "127.0.0.1", mbt_dht_port(b)) == 0);
@@ -90,14 +87,14 @@ main(void)
 	get_peers(a, two);
 	assert(mbt_dht_announce(a, one, ANNOUNCED_PORT) > 0);
 	found = get_peers(c, one);
-	printf("announce after slot reuse: %s\n", found ? "ok" : "lost");
+	printf("announce after another lookup: %s\n", found ? "ok" : "lost");
 	assert(found);
 
 	assert(mbt_dht_announce(a, three, ANNOUNCED_PORT) == 0);
-	assert(mbt_dht_announce(a, four, ANNOUNCED_PORT) == -EBUSY);
+	assert(mbt_dht_announce(a, four, ANNOUNCED_PORT) == 0);
 	for (int i = 0; i < 300 && mbt_dht_lookup_count(a) > 0; i++)
 		mbt_ev_step(ev, 10);
-	found = get_peers(c, three);
+	found = get_peers(c, three) && get_peers(c, four);
 	printf("announce with no tokens: %s\n", found ? "ok" : "lost");
 	assert(found);
 

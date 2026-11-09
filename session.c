@@ -1772,29 +1772,30 @@ dht_peers_cb(const char *addr, uint16_t port, void *arg)
 }
 
 static void
-dht_done_cb(void *arg)
+dht_done_cb(int err, int peers, int announced, void *arg)
 {
 	struct dht_lookup_ctx *ctx = arg;
 	struct mbt_session *s = ctx->session;
 
-	/* The DHT keeps the tokens of this lookup for some minutes. */
-	if (ctx->announce) {
+	(void)peers;
+	s->dht_running--;
+	LIST_REMOVE(ctx, entry);
+	if (ctx->announce && err != -ECANCELED) {
 		struct session_torrent *st = session_find(s, ctx->ih);
 
 		if (st) {
 			st->announce_lookup = 0;
-			if (mbt_dht_announce(s->dht, st->ih, s->listen_port) > 0)
+			if (announced > 0)
 				st->last_dht_announce = time(NULL);
 		}
 	}
-	s->dht_running--;
-	LIST_REMOVE(ctx, entry);
 	mbt_infohash_unref(ctx->ih);
 	free(ctx);
-	session_dht_schedule(s);
+	/* -ECANCELED: the node is being freed. */
+	if (err != -ECANCELED)
+		session_dht_schedule(s);
 }
 
-/* A freed node runs no done callback for its lookups. */
 static void
 session_dht_close(struct mbt_session *s)
 {
@@ -1811,9 +1812,10 @@ session_dht_close(struct mbt_session *s)
 }
 
 static int
-session_dht_start(struct mbt_session *s, struct mbt_infohash *ih, int announce)
+session_dht_start(struct mbt_session *s, struct mbt_infohash *ih, int announce, int background)
 {
 	struct dht_lookup_ctx *ctx = malloc(sizeof(*ctx));
+	struct mbt_dht_find_opts opts = {.port = s->listen_port};
 	int rv;
 
 	if (!ctx)
@@ -1822,9 +1824,12 @@ session_dht_start(struct mbt_session *s, struct mbt_infohash *ih, int announce)
 	ctx->ih = mbt_infohash_ref(ih);
 	ctx->announce = announce;
 	LIST_INSERT_HEAD(&s->dht_lookups, ctx, entry);
-	/* The lookup can end inside the call, with no nodes to ask. */
 	s->dht_running++;
-	if ((rv = mbt_dht_get_peers(s->dht, ih, dht_peers_cb, dht_done_cb, ctx)) < 0) {
+	if (announce)
+		opts.flags |= MBT_DHT_ANNOUNCE;
+	if (background)
+		opts.flags |= MBT_DHT_BACKGROUND;
+	if ((rv = mbt_dht_find_peers(s->dht, ih, &opts, dht_peers_cb, dht_done_cb, ctx, NULL)) < 0) {
 		s->dht_running--;
 		LIST_REMOVE(ctx, entry);
 		mbt_infohash_unref(ctx->ih);
@@ -1849,17 +1854,12 @@ session_dht_next(struct mbt_session *s)
 	return TAILQ_FIRST(&s->dht_queue[DHT_Q_SEED]);
 }
 
-#define DHT_BUSY_RETRY_USEC 1000000ULL
+#define DHT_SESSION_LOOKUPS 6
 
-/* The rest of the slots stay free for searches and publishes from the user. */
 static int
 session_dht_share(struct mbt_session *s)
 {
-	int max = mbt_dht_max_lookups(s->dht);
-
-	if (s->dht_session_lookups > 0)
-		return s->dht_session_lookups < max ? s->dht_session_lookups : max;
-	return max < 2 ? max : max - (max / 4 > 1 ? max / 4 : 1);
+	return s->dht_session_lookups > 0 ? s->dht_session_lookups : DHT_SESSION_LOOKUPS;
 }
 
 /* Start queued lookups. The node has a few slots, and a session can hold many torrents. */
@@ -1873,13 +1873,8 @@ session_dht_pump_cb(struct mbt_ev_timer *timer, void *v)
 	while (s->dht && s->dht_running < session_dht_share(s) &&
 	       (st = session_dht_next(s)) != NULL) {
 		int announce = (st->dht_want & DHT_WANT_ANNOUNCE) != 0;
-		int rv = session_dht_start(s, st->ih, announce);
+		int rv = session_dht_start(s, st->ih, announce, st->dht_class == DHT_Q_SEED);
 
-		/* Searches and publishes from the user also take slots, and end with no word to us. */
-		if (rv == -EBUSY) {
-			mbt_ev_timer_mod(timer, DHT_BUSY_RETRY_USEC);
-			return;
-		}
 		TAILQ_REMOVE(&s->dht_queue[st->dht_class], st, dht_entry);
 		st->dht_want = 0;
 		if (rv < 0 && announce)
@@ -2120,7 +2115,7 @@ mbt_session_dht_get_peers(struct mbt_session *s, struct mbt_infohash *ih)
 		if (session_dht_for(st))
 			session_dht_request(s, st, DHT_WANT_PEERS);
 	} else {
-		(void)session_dht_start(s, ih, 0);
+		(void)session_dht_start(s, ih, 0, 0);
 	}
 }
 
