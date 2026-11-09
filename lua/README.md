@@ -313,8 +313,10 @@ It stays alive while Lua can reach it. Its lookups need `mbt.run` or
 - `d:get_peers(infohash)` waits inside a coroutine until the lookup ends, and
   returns a list of tables with `addr` and `port`. It takes a lookup slot, as
   below.
-- `d:announce(infohash, port)` announces to the nodes that gave a token in the
-  last get_peers for this infohash, and returns how many.
+- `d:announce(infohash, port)` announces to the nodes that gave a token in a
+  get_peers for this infohash in the last 5 minutes, and returns how many.
+  With no such get_peers, it starts one that announces when it ends, and
+  returns 0. With each lookup slot in use, it returns nil and EBUSY.
 - `d:id()` returns our node id in hex.
 - `d:export()` returns our id and the nodes that answered us, as a string to
   save. Saved nodes go out in no reply until they answer again.

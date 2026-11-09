@@ -1777,7 +1777,7 @@ dht_done_cb(void *arg)
 	struct dht_lookup_ctx *ctx = arg;
 	struct mbt_session *s = ctx->session;
 
-	/* The lookup slot keeps the tokens only until the next lookup. */
+	/* The DHT keeps the tokens of this lookup for some minutes. */
 	if (ctx->announce) {
 		struct session_torrent *st = session_find(s, ctx->ih);
 

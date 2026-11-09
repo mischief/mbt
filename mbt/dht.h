@@ -57,8 +57,12 @@ MBT_API int mbt_dht_bootstrap(struct mbt_dht *d, const char *addr, uint16_t port
 MBT_API int mbt_dht_get_peers(struct mbt_dht *d, struct mbt_infohash *ih,
                       mbt_dht_peers_cb peers_cb, mbt_dht_done_cb done_cb, void *arg);
 
-/* Announce to the K closest nodes of the last get_peers for this infohash.
- * Returns the number of nodes told, or -EINVAL with no prior get_peers. */
+/*
+ * Announce to the K closest nodes that gave a token in a get_peers for this
+ * infohash in the last 5 minutes. Returns the number of nodes told. With no
+ * such get_peers, start one that announces when it ends, and return 0.
+ * Returns -EBUSY when all lookup slots are in use.
+ */
 MBT_API int mbt_dht_announce(struct mbt_dht *d, struct mbt_infohash *ih, uint16_t listen_port);
 
 /* Visit each node in the routing table. cb must not call into d. */

@@ -467,7 +467,8 @@ do
 	raises(function() mbt.dht{id = "zz"} end, "40 hex")
 	raises(function() a:get_peers(ih) end, "inside mbt.run")
 	assert(a:get_peers("zz") == nil)
-	assert(a:announce(ih, 6881) == nil)
+	raises(function() a:announce(ih, 0) end, "bad port")
+	assert(a:announce(ih, 6881) == 0) -- no tokens: a lookup starts
 	assert(a:port() > 0)
 	assert(#a:nodes() == 0)
 

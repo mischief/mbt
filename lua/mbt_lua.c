@@ -3405,7 +3405,7 @@ l_dht_import(lua_State *L)
 	return 1;
 }
 
-/* d:announce(infohash, port): uses the tokens of the last get_peers. */
+/* d:announce(infohash, port): see mbt_dht_announce. */
 static int
 l_dht_announce(lua_State *L)
 {

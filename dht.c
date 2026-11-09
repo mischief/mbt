@@ -57,6 +57,7 @@ struct mbt_ev_timer;
 #define DHT_DEFAULT_LOOKUPS 8   /* lookups at once */
 #define DHT_MAX_LOOKUPS 256     /* about 13 KB each */
 #define TOKEN_LEN 8
+#define TOKEN_SET_MS (5 * 60 * 1000) /* nodes take a token for 10 min */
 #define TXN_LEN 4
 #define NODE_COMPACT_LEN 26   /* 20 id + 4 ip + 2 port */
 #define NODE6_COMPACT_LEN 38  /* 20 id + 16 ip + 2 port */
@@ -225,6 +226,19 @@ struct dht_lookup {
 	struct mbt_ev_timer *timer;
 	struct mbt_ev_timer *tick;
 	struct mbt_dht *d;
+	uint16_t announce_port; /* LOOKUP_PEERS: announce when it ends */
+};
+
+/* The closest nodes that gave a token in a finished get_peers lookup. */
+struct dht_token_set {
+	uint8_t target[20];
+	uint64_t at_ms; /* 0 marks a free set */
+	int count;
+	struct {
+		struct sockaddr_storage addr;
+		uint8_t token[TOKEN_LEN];
+		int token_len;
+	} nodes[K];
 };
 
 /* A query that no lookup or caller waits on. sent_ms 0 marks a free slot. */
@@ -303,6 +317,8 @@ struct mbt_dht {
 	/* Active lookups */
 	struct dht_lookup *lookups;
 	int lookup_max;
+	struct dht_token_set *token_sets;
+	int token_set_max;
 
 	struct dht_rpc rpcs[MAX_RPCS];
 
@@ -905,20 +921,6 @@ dht_send_ping(struct mbt_dht *d, const struct sockaddr_storage *addr)
 
 /* --- Lookup management --- */
 
-static struct dht_lookup *
-lookup_find_for_target(struct mbt_dht *d, const uint8_t *target)
-{
-	/*
-	 * A finished lookup keeps its tokens until its slot is reused. A new
-	 * lookup takes the lowest free slot, so the first match is the newest.
-	 */
-	for (int i = 0; i < d->lookup_max; i++)
-		if (d->lookups[i].node_count > 0 &&
-		    memcmp(d->lookups[i].target, target, 20) == 0)
-			return &d->lookups[i];
-	return NULL;
-}
-
 static void
 lookup_add_node(struct dht_lookup *lk, const uint8_t *id, const struct sockaddr_storage *addr)
 {
@@ -954,11 +956,84 @@ lookup_add_node(struct dht_lookup *lk, const uint8_t *id, const struct sockaddr_
 	ln->token_len = 0;
 }
 
+static int lookup_rank(struct dht_lookup *lk, int *order);
+
+/* A fresh token set for target, or NULL. */
+static struct dht_token_set *
+token_set_find(struct mbt_dht *d, const uint8_t *target)
+{
+	uint64_t now = mono_ms();
+
+	for (int i = 0; i < d->token_set_max; i++) {
+		struct dht_token_set *ts = &d->token_sets[i];
+
+		if (ts->at_ms != 0 && now - ts->at_ms < TOKEN_SET_MS &&
+		    memcmp(ts->target, target, 20) == 0)
+			return ts;
+	}
+	return NULL;
+}
+
+/* Keep the tokens of lk, in the set for its target, a free set, or the oldest. */
+static struct dht_token_set *
+token_set_save(struct mbt_dht *d, struct dht_lookup *lk)
+{
+	struct dht_token_set *ts = NULL;
+	int order[MAX_LOOKUP_NODES];
+	int n = lookup_rank(lk, order);
+	int tokens = 0;
+
+	for (int i = 0; i < n; i++)
+		tokens += lk->nodes[order[i]].token_len > 0;
+	if (tokens == 0)
+		return NULL;
+	ts = &d->token_sets[0];
+	for (int i = 0; i < d->token_set_max; i++) {
+		struct dht_token_set *t = &d->token_sets[i];
+
+		if (t->at_ms != 0 && memcmp(t->target, lk->target, 20) == 0) {
+			ts = t;
+			break;
+		}
+		if (t->at_ms < ts->at_ms)
+			ts = t;
+	}
+	memcpy(ts->target, lk->target, 20);
+	ts->at_ms = mono_ms();
+	ts->count = 0;
+	/* The closest nodes that gave a token are the ones a search will reach. */
+	for (int i = 0; i < n && ts->count < K; i++) {
+		struct lookup_node *ln = &lk->nodes[order[i]];
+
+		if (ln->token_len <= 0)
+			continue;
+		ts->nodes[ts->count].addr = ln->addr;
+		memcpy(ts->nodes[ts->count].token, ln->token, (size_t)ln->token_len);
+		ts->nodes[ts->count].token_len = ln->token_len;
+		ts->count++;
+	}
+	return ts;
+}
+
+static int
+token_set_announce(struct mbt_dht *d, struct dht_token_set *ts, uint16_t port)
+{
+	for (int i = 0; i < ts->count; i++)
+		dht_send_announce(d, &ts->nodes[i].addr, ts->target, port,
+		                  ts->nodes[i].token, ts->nodes[i].token_len);
+	mbt_log_debug(MBT_LOG_DHT, "announced to %d nodes", ts->count);
+	return ts->count;
+}
+
 /* The callback runs first, so it cannot take this slot for a new lookup. */
 static void
 lookup_finish(struct dht_lookup *lk, int err)
 {
 	if (lk->kind == LOOKUP_PEERS) {
+		struct dht_token_set *ts = token_set_save(lk->d, lk);
+
+		if (ts != NULL && lk->announce_port != 0)
+			token_set_announce(lk->d, ts, lk->announce_port);
 		if (lk->done_cb)
 			lk->done_cb(lk->arg);
 	} else if (lk->result_cb) {
@@ -1999,11 +2074,15 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	d->query_timeout_us = cfg->query_timeout_ms ? (uint64_t)cfg->query_timeout_ms * 1000 :
 	                     QUERY_TIMEOUT_US;
 	d->lookups = calloc((size_t)d->lookup_max, sizeof(*d->lookups));
-	if (!d->buckets || !d->stored || !d->items || !d->lookups) {
+	d->token_set_max = d->lookup_max * 4;
+	d->token_sets = calloc((size_t)d->token_set_max, sizeof(*d->token_sets));
+	if (!d->buckets || !d->stored || !d->items || !d->lookups || !d->token_sets) {
 		free(d->buckets);
 		free(d->stored);
 		free(d->items);
 		free(d->lookups);
+	free(d->token_sets);
+		free(d->token_sets);
 		free(d);
 		mbt_be_unref(st.root);
 		return -ENOMEM;
@@ -2346,30 +2425,26 @@ mbt_dht_announce(struct mbt_dht *d, struct mbt_infohash *ih, uint16_t listen_por
 {
 	ASSERT_RETURN(d, -EINVAL);
 	ASSERT_RETURN(ih, -EINVAL);
-	/* Announce to all nodes that responded with a token in the last lookup */
-	struct dht_lookup *lk = lookup_find_for_target(d, ih->hash_sha1);
-	if (!lk) {
-		/* No recent lookup — announce to closest nodes (no token, will likely fail) */
-		mbt_log_warn(MBT_LOG_DHT, "announce without prior get_peers — may fail");
-		return -EINVAL;
-	}
+	ASSERT_RETURN(listen_port != 0, -EINVAL);
+	struct dht_token_set *ts = token_set_find(d, ih->hash_sha1);
+	struct dht_lookup *lk;
 
-	/* The closest nodes that gave a token are the ones a search will reach. */
-	int order[MAX_LOOKUP_NODES];
-	int n = lookup_rank(lk, order);
-	int sent = 0;
-
-	for (int i = 0; i < n && sent < K; i++) {
-		struct lookup_node *ln = &lk->nodes[order[i]];
-
-		if (ln->token_len > 0) {
-			dht_send_announce(d, &ln->addr, ih->hash_sha1, listen_port, ln->token,
-			                  ln->token_len);
-			sent++;
+	if (ts != NULL)
+		return token_set_announce(d, ts, listen_port);
+	/* No tokens: a get_peers lookup gets them, then announces. */
+	for (int i = 0; i < d->lookup_max; i++) {
+		lk = &d->lookups[i];
+		if (lk->active && lk->kind == LOOKUP_PEERS &&
+		    memcmp(lk->target, ih->hash_sha1, 20) == 0) {
+			lk->announce_port = listen_port;
+			return 0;
 		}
 	}
-	mbt_log_debug(MBT_LOG_DHT, "announced to %d nodes", sent);
-	return sent;
+	if ((lk = lookup_alloc(d, ih->hash_sha1, LOOKUP_PEERS)) == NULL)
+		return -EBUSY;
+	lk->announce_port = listen_port;
+	mbt_log_debug(MBT_LOG_DHT, "announce: no tokens, get_peers first");
+	return lookup_start(d, lk);
 }
 
 static int

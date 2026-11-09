@@ -110,6 +110,8 @@ tracker_store_test = executable('tracker_store_test', 'tracker_store_test.c', li
 test('tracker_store', tracker_store_test, timeout: 60)
 dht_many_test = executable('dht_many_test', 'dht_many_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('dht_many', dht_many_test, timeout: 30)
+dht_token_test = executable('dht_token_test', 'dht_token_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('dht_token', dht_token_test, timeout: 30)
 tracker_retry_test = executable('tracker_retry_test', 'tracker_retry_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_retry', tracker_retry_test, timeout: 60)
 tracker_ip_test = executable('tracker_ip_test', 'tracker_ip_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)

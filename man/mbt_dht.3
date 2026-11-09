@@ -204,7 +204,14 @@ Sends a find_node request to a known node to populate the local routing table.
 Searches the DHT for peers associated with the given infohash.
 .It Fn mbt_dht_announce
 Announces the caller's presence as a peer for the specified infohash.
-Returns the number of nodes told, or -EINVAL with no prior get_peers.
+It tells the closest nodes that gave a token in a get_peers lookup for the
+infohash in the last 5 minutes, and returns how many.
+The node keeps the tokens of recent lookups, four times
+.Fn mbt_dht_max_lookups
+of them.
+With no such lookup, it starts a get_peers lookup that announces when it ends,
+and returns 0.
+It returns -EBUSY when all lookup slots are in use.
 .El
 .Pp
 A reply holds only nodes and peers that the asker can reach.
