@@ -57,7 +57,7 @@ udp_mux_truncated(struct mbt_udp_mux *m, const struct sockaddr_storage *src)
 {
 	if (mbt_ratelimit_allow(m->trunc_rl, 10)) {  /* rate=1/s, cost 10 => 1/10s */
 		char addr[INET6_ADDRSTRLEN + 8];  /* "[<ipv6>]:port" */
-		mbt_log_warn(MBT_LOG_UTP,
+		mbt_log_debug(MBT_LOG_UTP,
 		    "udp_mux: datagram from %s larger than %d bytes; truncated and dropped",
 		    mbt_sockaddr_str(src, addr, sizeof(addr)), UDP_RECV_MAX);
 	}

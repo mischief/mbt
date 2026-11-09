@@ -43,13 +43,18 @@ The
 enumeration defines the severity of the log:
 .Bl -tag -width on_level
 .It MBT_LOG_ERROR
-Fatal errors.
+The session or a torrent cannot continue.
 .It MBT_LOG_WARN
-Warnings and potential issues.
+A problem that an operator can fix, such as a web seed that fails, a file
+that does not open, or a port that does not bind.
 .It MBT_LOG_INFO
-Informational messages about normal operation.
+Events of the life of a session or torrent, about once each, such as a
+listen port, a resume, or tracker failures.
 .It MBT_LOG_DEBUG
-Fine-grained debugging information.
+Events for one peer or one request, such as a failed dial, an incoming
+peer, a tracker reply, or a hash mismatch from one peer.
+.It MBT_LOG_TRACE
+Events for each packet.
 .El
 .Pp
 .Sh Log Components

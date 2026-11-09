@@ -1320,7 +1320,7 @@ on_piece(struct mbt_peer *p, uint32_t piece, uint32_t offset,
 			char got[41], want[41];
 			mbt_hex_encode(digest, 20, got, sizeof(got));
 			mbt_hex_encode((unsigned char *)piece_hash(t, piece), 20, want, sizeof(want));
-			mbt_log_warn(MBT_LOG_TORRENT, "piece %u: hash mismatch from %s:%hu",
+			mbt_log_debug(MBT_LOG_TORRENT, "piece %u: hash mismatch from %s:%hu",
 			             piece, mbt_peer_addr(p), mbt_peer_conn_port(p));
 			mbt_log_debug(MBT_LOG_TORRENT, "  got=%s want=%s len=%zu received=%zu blocks=0x%x",
 			              got, want, plen, pi->received, pi->blocks ? mbt_bitmap_count(pi->blocks) : 0);
@@ -1331,7 +1331,7 @@ on_piece(struct mbt_peer *p, uint32_t piece, uint32_t offset,
 			t->hash_failures++;
 			tp->failures += 3;
 			if (tp->hash_failures >= MAX_HASH_FAILURES) {
-				mbt_log_warn(MBT_LOG_TORRENT, "penalizing %s:%hu after %d hash failures",
+				mbt_log_debug(MBT_LOG_TORRENT, "penalizing %s:%hu after %d hash failures",
 				             mbt_peer_addr(p), mbt_peer_conn_port(p), tp->hash_failures);
 				tp->failures += 5;
 				mbt_peer_disconnect(p); /* triggers deferred on_error → cleanup */
@@ -1683,7 +1683,7 @@ on_metadata(struct mbt_peer *p, int piece, const void *data, size_t len, void *a
 			char got[41], want[41];
 			mbt_hex_encode(digest, 20, got, sizeof(got));
 			mbt_hex_encode(t->ih->hash_sha1, 20, want, sizeof(want));
-			mbt_log_warn(MBT_LOG_TORRENT,
+			mbt_log_debug(MBT_LOG_TORRENT,
 			    "metadata hash mismatch: got=%s want=%s len=%zu have=%zu",
 			    got, want, t->metadata_len, t->metadata_have);
 			t->metadata_have = 0;
@@ -2089,7 +2089,7 @@ holepunch_relay(struct mbt_torrent *t, struct mbt_peer *from,
 		holepunch_send_error(from, req, MBT_HP_ERR_NOT_CONNECTED);
 		return;
 	}
-	mbt_log_info(MBT_LOG_TORRENT, "holepunch: relaying %s:%hu <-> %s:%hu",
+	mbt_log_debug(MBT_LOG_TORRENT, "holepunch: relaying %s:%hu <-> %s:%hu",
 	             mbt_peer_addr(from), mbt_peer_conn_port(from),
 	             mbt_peer_addr(target->peer), mbt_peer_conn_port(target->peer));
 	mbt_peer_send_holepunch(from, &m);
@@ -2117,12 +2117,12 @@ on_holepunch(struct mbt_peer *p, const struct mbt_hp_msg *msg, void *arg)
 		 * BEP 55 requires (no error back to the relay). */
 		if (!t->session || port == 0)
 			break;
-		mbt_log_info(MBT_LOG_TORRENT, "holepunch: connect to %s:%hu via %s",
+		mbt_log_debug(MBT_LOG_TORRENT, "holepunch: connect to %s:%hu via %s",
 		             addr, port, mbt_peer_addr(p));
 		mbt_session_holepunch_connect(t->session, t, addr, port);
 		break;
 	case MBT_HP_ERROR:
-		mbt_log_info(MBT_LOG_TORRENT, "holepunch: %s could not reach %s:%hu: %s",
+		mbt_log_debug(MBT_LOG_TORRENT, "holepunch: %s could not reach %s:%hu: %s",
 		             mbt_peer_addr(p), addr, port, mbt_hp_error_str(msg->err));
 		break;
 	}
@@ -2156,7 +2156,7 @@ mbt_torrent_holepunch_rendezvous(struct mbt_torrent *t, const char *addr, uint16
 	if (mbt_sockaddr_build(addr, port, &m.addr, &len) < 0)
 		return -EINVAL;
 	pe->last_holepunch = now;
-	mbt_log_info(MBT_LOG_TORRENT, "holepunch: asking %s to introduce %s:%hu",
+	mbt_log_debug(MBT_LOG_TORRENT, "holepunch: asking %s to introduce %s:%hu",
 	             mbt_peer_addr(relay->peer), addr, port);
 	return mbt_peer_send_holepunch(relay->peer, &m);
 }
@@ -2281,7 +2281,7 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 				uint32_t remaining = t->piece_count - t->have_count;
 				if (remaining > 0 && remaining <= ENDGAME_THRESHOLD && !t->endgame) {
 					t->endgame = 1;
-					mbt_log_info(MBT_LOG_TORRENT, "entering endgame mode (%u pieces remaining)", remaining);
+					mbt_log_debug(MBT_LOG_TORRENT, "entering endgame mode (%u pieces remaining)", remaining);
 				}
 			}
 			break;

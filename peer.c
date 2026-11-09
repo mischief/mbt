@@ -153,7 +153,7 @@ peer_error(struct mbt_peer *p, int err)
 {
 	if (p->state == MBT_PEER_CLOSED)
 		return;
-	mbt_log_warn(MBT_LOG_PEER, "%s:%hu: %s", p->addr, p->conn_port,
+	mbt_log_debug(MBT_LOG_PEER, "%s:%hu: %s", p->addr, p->conn_port,
 	             err == 0 ? "EOF" : strerror(-err));
 	p->state = MBT_PEER_CLOSED;
 	if (p->cb.on_error)
@@ -469,13 +469,13 @@ peer_rx_message(struct mbt_peer *p)
 			return 0; /* keepalive */
 
 		if (length > (1 << 18)) {
-			mbt_log_warn(MBT_LOG_PEER, "%s:%hu: msg too large: %u (raw: %02x%02x%02x%02x)",
+			mbt_log_debug(MBT_LOG_PEER, "%s:%hu: msg too large: %u (raw: %02x%02x%02x%02x)",
 			             p->addr, p->conn_port, length,
 			             lenbuf[0], lenbuf[1], lenbuf[2], lenbuf[3]);
 			/* Peek at next bytes for debugging */
 			unsigned char peek[8] = {0};
 			mbt_conn_read(p->conn, peek, sizeof(peek));
-			mbt_log_warn(MBT_LOG_PEER, "%s:%hu: next 8 bytes: %02x %02x %02x %02x %02x %02x %02x %02x",
+			mbt_log_debug(MBT_LOG_PEER, "%s:%hu: next 8 bytes: %02x %02x %02x %02x %02x %02x %02x %02x",
 			             p->addr, p->conn_port, peek[0], peek[1], peek[2], peek[3],
 			             peek[4], peek[5], peek[6], peek[7]);
 			return -ENOMSG;
@@ -808,7 +808,7 @@ peer_on_read(struct mbt_conn *c, void *v)
 			 * to be buffered, so an unbounded length would let the peer
 			 * make us buffer without limit. */
 			if (length > (1 << 18)) {
-				mbt_log_warn(MBT_LOG_PEER, "%s:%hu: msg too large: %u",
+				mbt_log_debug(MBT_LOG_PEER, "%s:%hu: msg too large: %u",
 				             p->addr, p->conn_port, length);
 				peer_error(p, -ENOMSG);
 				return;

@@ -355,7 +355,7 @@ file_open(void *ctx, struct mbt_torrent *t, struct mbt_storage_handle **out)
 
 	SLIST_INSERT_HEAD(&fs->handles, h, next);
 	*out = (struct mbt_storage_handle *)h;
-	mbt_log_info(MBT_LOG_STORAGE, "opened %d file(s) in %s", fc, dir);
+	mbt_log_debug(MBT_LOG_STORAGE, "opened %d file(s) in %s", fc, dir);
 	return 0;
 
 fail:

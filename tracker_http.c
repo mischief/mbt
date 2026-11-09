@@ -59,7 +59,7 @@ http_announce_done(struct mbt_http_response *resp, void *arg)
 	/* Check for failure reason */
 	struct mbt_be_value *fail = mbt_be_find(be, "failure reason");
 	if (fail && fail->type == BE_STRING) {
-		mbt_log_warn(MBT_LOG_SESSION, "tracker: %.*s",
+		mbt_log_info(MBT_LOG_SESSION, "tracker: %.*s",
 		             (int)fail->string.len, (char *)fail->string.buf);
 		mbt_be_unref(be);
 		free(resp->data);
@@ -82,7 +82,7 @@ http_announce_done(struct mbt_http_response *resp, void *arg)
 		int count = (int)(peers->string.len / 6);
 		uint8_t *p = peers->string.buf;
 
-		mbt_log_info(MBT_LOG_SESSION, "tracker: %d peers, interval %ds", count, interval);
+		mbt_log_debug(MBT_LOG_SESSION, "tracker: %d peers, interval %ds", count, interval);
 
 		for (int i = 0; i < count; i++) {
 			char addr[INET_ADDRSTRLEN];

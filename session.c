@@ -637,7 +637,7 @@ pending_connect_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	slen = sizeof(error);
 	rv = getsockopt(pc->fd, SOL_SOCKET, SO_ERROR, &error, &slen);
 	if (rv < 0 || error != 0) {
-		mbt_log_warn(MBT_LOG_SESSION, "connect to %s:%hu failed: %s",
+		mbt_log_debug(MBT_LOG_SESSION, "connect to %s:%hu failed: %s",
 		             pc->addr, pc->port, strerror(error ? error : errno));
 		goto fail;
 	}
@@ -719,7 +719,7 @@ pending_utp_connect_event(struct mbt_conn *c, int err, void *v)
 		/* The far side's NAT/firewall never let our SYN through (or
 		 * the target chose to ignore the connect). Nothing learned
 		 * about uTP support; leave the peerdb entry alone. */
-		mbt_log_info(MBT_LOG_SESSION, "holepunch uTP connect to %s:%hu failed: %s",
+		mbt_log_debug(MBT_LOG_SESSION, "holepunch uTP connect to %s:%hu failed: %s",
 		             pc->addr, pc->port, strerror(-err));
 		pending_utp_connect_free(pc, 1);
 		return;
@@ -912,7 +912,7 @@ pending_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	char paddr[INET6_ADDRSTRLEN];
 	uint16_t pport;
 	mbt_sockaddr_split(&pa->addr, paddr, sizeof(paddr), &pport);
-	mbt_log_info(MBT_LOG_SESSION, "incoming peer %s:%hu", paddr, pport);
+	mbt_log_debug(MBT_LOG_SESSION, "incoming peer %s:%hu", paddr, pport);
 
 	int cfd = pa->fd;
 
@@ -1071,7 +1071,7 @@ pending_utp_read(struct mbt_conn *c, void *v)
 	char paddr[INET6_ADDRSTRLEN];
 	uint16_t pport;
 	mbt_conn_peer_addr(pa->conn, paddr, sizeof(paddr), &pport);
-	mbt_log_info(MBT_LOG_SESSION, "incoming %s peer %s:%hu", mbt_conn_transport_name(pa->conn),
+	mbt_log_debug(MBT_LOG_SESSION, "incoming %s peer %s:%hu", mbt_conn_transport_name(pa->conn),
 	             paddr, pport);
 
 	struct mbt_conn *conn = pa->conn;
@@ -1401,7 +1401,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	{
 		char hex[41];
 		mbt_hex_encode(s->peer_id, 20, hex, sizeof(hex));
-		mbt_log_info(MBT_LOG_SESSION, "our peer_id: %s", hex);
+		mbt_log_debug(MBT_LOG_SESSION, "our peer_id: %s", hex);
 	}
 
 	/* Maintenance timer: refill peers from pool every 5s */
@@ -1640,7 +1640,7 @@ session_lsd_io_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 			}
 		} else {
 			if (st) {
-				mbt_log_info(MBT_LOG_LSD, "LSD peer %s:%hu for known torrent", info->remote, info->port);
+				mbt_log_debug(MBT_LOG_LSD, "LSD peer %s:%hu for known torrent", info->remote, info->port);
 				mbt_peerdb_insert(mbt_torrent_peerdb(st->torrent), info->remote, info->port, MBT_SOURCE_LSD);
 				mbt_session_add_peer(s, ih, info->remote, info->port, MBT_SOURCE_LSD, 0);
 			}
@@ -2303,7 +2303,7 @@ session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *ar
 		torrent_webseed_sources_empty(st->torrent);
 
 	if (err < 0) {
-		mbt_log_warn(MBT_LOG_SESSION, "tracker announce failed: %s", strerror(-err));
+		mbt_log_info(MBT_LOG_SESSION, "tracker announce failed: %s", strerror(-err));
 		if (st)
 			session_announce_retry(s, st);
 		return;
@@ -2536,7 +2536,7 @@ session_reannounce_timer_cb(struct mbt_ev_timer *timer, void *v)
 	struct session_torrent *st = v;
 	(void)timer;
 
-	mbt_log_info(MBT_LOG_SESSION, "re-announcing to tracker");
+	mbt_log_debug(MBT_LOG_SESSION, "re-announcing to tracker");
 	session_do_announce(st->session, st);
 }
 
@@ -3124,7 +3124,7 @@ mbt_session_holepunch_connect(struct mbt_session *s, struct mbt_torrent *t,
 	snprintf(puc->addr, sizeof(puc->addr), "%s", addr);
 	puc->port = port;
 
-	mbt_log_info(MBT_LOG_SESSION, "holepunch: uTP connecting to %s:%hu", addr, port);
+	mbt_log_debug(MBT_LOG_SESSION, "holepunch: uTP connecting to %s:%hu", addr, port);
 	int rv = mbt_utp_connect(s->utp_ctx, &puc->conn,
 	                         (struct sockaddr *)&dst, dstlen,
 	                         pending_utp_connected, pending_utp_connect_event, puc);
@@ -3307,7 +3307,7 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 			STAILQ_INSERT_TAIL(&s->pending_utp, puc, next);
 			return 0;
 		}
-		mbt_log_warn(MBT_LOG_SESSION, "uTP dial to %s:%hu failed: %s", addr, port,
+		mbt_log_debug(MBT_LOG_SESSION, "uTP dial to %s:%hu failed: %s", addr, port,
 		             strerror(-rv2));
 		free(puc);
 		if (s->disable_tcp)
@@ -3320,7 +3320,7 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 	/* Set up non-blocking TCP connect */
 	fd = mbt_connect_tcp(addr, port);
 	if (fd < 0) {
-		mbt_log_warn(MBT_LOG_SESSION, "connect to %s:%hu failed: %s", addr, port, strerror(-fd));
+		mbt_log_debug(MBT_LOG_SESSION, "connect to %s:%hu failed: %s", addr, port, strerror(-fd));
 		return fd;
 	}
 

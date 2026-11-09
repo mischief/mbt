@@ -428,7 +428,7 @@ udp_on_announce_reply(struct udp_tracker *ut, const uint8_t *buf, size_t n)
 	/* Parse compact peer list — BEP 7: 18 bytes/peer if IPv6, 6 if IPv4 */
 	int peer_size = (ut->addr.ss_family == AF_INET6) ? 18 : 6;
 	int peer_count = (int)((n - 20) / (size_t)peer_size);
-	mbt_log_info(MBT_LOG_SESSION, "tracker: %d peers, %u seeders, %u leechers, interval %us",
+	mbt_log_debug(MBT_LOG_SESSION, "tracker: %d peers, %u seeders, %u leechers, interval %us",
 	             peer_count, seeders, leechers, interval);
 
 	for (int i = 0; i < peer_count; i++) {
@@ -481,7 +481,7 @@ udp_group_dispatch(struct mbt_tracker_group *g, const uint8_t *buf, size_t n,
 		return;
 
 	if (action == ACTION_ERROR) {
-		mbt_log_warn(MBT_LOG_SESSION, "tracker error: %.*s", (int)(n - 8), buf + 8);
+		mbt_log_info(MBT_LOG_SESSION, "tracker error: %.*s", (int)(n - 8), buf + 8);
 		udp_fail(ut, -EPROTO);
 	} else if (ut->state == STATE_CONNECT_SENT && action == ACTION_CONNECT && n >= 16) {
 		udp_on_connect_reply(ut, buf);
@@ -498,7 +498,7 @@ udp_on_timeout(struct mbt_ev_timer *timer, void *v)
 	struct udp_tracker *ut = v;
 	(void)timer;
 
-	mbt_log_warn(MBT_LOG_SESSION, "tracker: timeout");
+	mbt_log_info(MBT_LOG_SESSION, "tracker: timeout");
 	udp_fail(ut, -ETIMEDOUT);
 }
 

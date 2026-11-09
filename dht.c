@@ -2368,7 +2368,7 @@ mbt_dht_announce(struct mbt_dht *d, struct mbt_infohash *ih, uint16_t listen_por
 			sent++;
 		}
 	}
-	mbt_log_info(MBT_LOG_DHT, "announced to %d nodes", sent);
+	mbt_log_debug(MBT_LOG_DHT, "announced to %d nodes", sent);
 	return sent;
 }
 

@@ -66,6 +66,19 @@ mbt.run(function()
 		assert(x.level ~= "debug" or x.comp == "session", x.comp)
 	end
 
+	-- A refused dial is a debug message, not a warning.
+	got = {}
+	mbt.log{level = "warn", fn = sink, debug = {"session"}}
+	local tcp <close> = assert(mbt.session{dir = tmp, port = 0, dht = false, lsd = false,
+	    utp = false})
+	assert(assert(tcp:add_infohash(string.rep("cd", 20))):add_peer("127.0.0.1", 1))
+	start = mbt.now_ms()
+	while not find("127.0.0.1:1 failed") and mbt.now_ms() - start < 3000 do
+		mbt.sleep(20)
+	end
+	assert(find("127.0.0.1:1 failed", "debug"), "no debug message for the dial")
+	assert(count("warn") == 0, "a warning for a refused dial")
+
 	-- An error in the function does not stop the next messages.
 	local calls = 0
 	mbt.log{level = "info", fn = function(...)
