@@ -64,6 +64,10 @@ conn_cap_test = executable('conn_cap_test', 'conn_cap_test.c', link_with: [libmb
 test('conn_cap', conn_cap_test, timeout: 30)
 hairpin_test = executable('hairpin_test', 'hairpin_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('hairpin', hairpin_test, timeout: 30)
+if libcurl_dep.found()
+  listen_test = executable('listen_test', 'listen_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+  test('listen', listen_test, timeout: 30)
+endif
 seed_mode_test = executable('seed_mode_test', 'seed_mode_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('seed_mode', seed_mode_test, timeout: 60)
 loop_watch_test = executable('loop_watch_test', 'loop_watch_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)

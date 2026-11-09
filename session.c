@@ -1218,10 +1218,10 @@ listen_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	(void)io; (void)events;
 
 	cfd = accept(fd, (struct sockaddr *)&addr, &alen);
-	if (cfd >= 0)
-		fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL) | O_NONBLOCK);
 	if (cfd < 0)
 		return;
+	fcntl(cfd, F_SETFD, FD_CLOEXEC);
+	fcntl(cfd, F_SETFL, fcntl(cfd, F_GETFL) | O_NONBLOCK);
 
 	if (session_at_cap(s)) {
 		s->accepts_capped++;
@@ -1248,48 +1248,65 @@ listen_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
  * Returns NULL on failure. After creation, s->listen_port reflects the bound
  * port (so an ephemeral port is resolved once and reused by both consumers).
  */
-static struct mbt_udp_mux *
-session_get_mux(struct mbt_session *s)
+static int
+session_open_mux(struct mbt_session *s)
 {
+	int rv;
+
 	if (s->udp_mux)
-		return s->udp_mux;
-	int rv = mbt_udp_mux_new(&s->udp_mux, s->ev, s->listen_port);
-	if (rv < 0) {
-		mbt_log_warn(MBT_LOG_SESSION, "udp mux bind failed: %s", strerror(-rv));
+		return 0;
+	if ((rv = mbt_udp_mux_new(&s->udp_mux, s->ev, s->listen_port)) < 0) {
 		s->udp_mux = NULL;
-		return NULL;
+		return rv;
 	}
 	if (s->listen_port == 0)
 		s->listen_port = mbt_udp_mux_port(s->udp_mux);
+	return 0;
+}
+
+static struct mbt_udp_mux *
+session_get_mux(struct mbt_session *s)
+{
+	int rv = session_open_mux(s);
+
+	if (rv < 0)
+		mbt_log_warn(MBT_LOG_SESSION, "udp mux bind failed: %s", strerror(-rv));
 	return s->udp_mux;
 }
 
+/*
+ * Bind TCP and, for uTP, UDP on one port. A fixed port that another socket
+ * holds fails with EADDRINUSE. With no fixed port, a port that is free for
+ * one protocol only gets another try.
+ */
 static int
 session_listen(struct mbt_session *s)
 {
-	/* A free TCP port can be in use for UDP. With no fixed port, try another. */
 	int any_port = s->listen_port == 0;
 
-	for (int i = 0; !s->disable_tcp; i++) {
-		int rv = mbt_listen_tcp(&s->listener, s->ev, s->listen_port,
-		                        listen_accept_cb, s);
-		if (rv < 0) return rv;
-		s->listen_port = s->listener.port;
-		if (s->disable_utp || !any_port || i == LISTEN_TRIES - 1)
-			break;
-		if (session_get_mux(s) && mbt_udp_mux_has_ipv4(s->udp_mux))
+	for (int i = 0;; i++) {
+		int rv = 0;
+
+		if (!s->disable_tcp &&
+		    (rv = mbt_listen_tcp(&s->listener, s->ev, s->listen_port, listen_accept_cb, s)) == 0)
+			s->listen_port = s->listener.port;
+		if (rv == 0 && !s->disable_utp)
+			rv = session_open_mux(s);
+		if (rv == 0)
 			break;
 		if (s->udp_mux)
 			mbt_udp_mux_free(s->udp_mux);
 		s->udp_mux = NULL;
 		mbt_listener_close(&s->listener);
+		if (!any_port || rv != -EADDRINUSE || i == LISTEN_TRIES - 1)
+			return rv;
 		s->listen_port = 0;
 	}
 	if (!s->disable_tcp)
 		mbt_log_info(MBT_LOG_SESSION, "TCP listening on port %hu", s->listen_port);
 
 	if (!s->disable_utp) {
-		struct mbt_udp_mux *mux = session_get_mux(s);
+		struct mbt_udp_mux *mux = s->udp_mux;
 		if (!mux) {
 			s->utp_ctx = NULL;
 		} else {
@@ -1312,6 +1329,14 @@ session_listen(struct mbt_session *s)
 
 /* --- Public API --- */
 
+/* A failed mbt_session_new takes nothing: the caller still owns the http client. */
+static void
+session_new_fail(struct mbt_session *s)
+{
+	s->http_free = NULL;
+	mbt_session_free(s);
+}
+
 int
 mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 {
@@ -1323,6 +1348,8 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	s = calloc(1, sizeof(*s));
 	if (!s)
 		return -ENOMEM;
+	/* No listener yet: fd 0 is not ours to close. */
+	s->listener.fd4 = s->listener.fd6 = -1;
 
 	/*
 	 * Validate the uTP window here, at the synchronous config boundary --
@@ -1424,7 +1451,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 		void *state = malloc(cfg->dht.state_len);
 
 		if (!state) {
-			mbt_session_free(s);
+			session_new_fail(s);
 			return -ENOMEM;
 		}
 		memcpy(state, cfg->dht.state, cfg->dht.state_len);
@@ -1443,7 +1470,12 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	mbt_ev_timer_new(s->ev, &s->maintain_timer, (uint64_t)s->timers.maintain_interval * 1000000ULL, session_maintain_cb, s);
 
 	/* Listen socket for incoming peers */
-	session_listen(s);
+	int lrv = session_listen(s);
+	if (lrv < 0) {
+		mbt_log_warn(MBT_LOG_SESSION, "listen on port %hu: %s", s->listen_port, strerror(-lrv));
+		session_new_fail(s);
+		return lrv;
+	}
 
 	/* LSD announcer: multicast our infohashes every 5 min */
 	if (cfg->mbt_lsd_announce && s->lsd && s->listen_port > 0)

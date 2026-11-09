@@ -165,7 +165,7 @@ file_mark(void *ctx, struct mbt_torrent *t, int on)
 		if (unlink(path) < 0 && errno != ENOENT)
 			rv = -errno;
 	} else if ((rv = mkdirs(path)) == 0) {
-		if ((fd = open(path, O_WRONLY | O_CREAT, 0644)) < 0)
+		if ((fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644)) < 0)
 			rv = -errno;
 		else
 			close(fd);
@@ -219,7 +219,7 @@ rmdirs(const char *data_dir, char *path)
 static int
 sync_dir(const char *path)
 {
-	int fd = open(path, O_RDONLY | O_DIRECTORY);
+	int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	int rv = 0;
 
 	if (fd < 0)
@@ -345,7 +345,7 @@ file_open(void *ctx, struct mbt_torrent *t, struct mbt_storage_handle **out)
 			goto fail;
 		}
 
-		e->fd = open(e->path, O_RDWR | O_CREAT, 0644);
+		e->fd = open(e->path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
 		if (e->fd < 0) {
 			rv = -errno;
 			mbt_log_warn(MBT_LOG_STORAGE, "open %s: %s", e->path, strerror(-rv));

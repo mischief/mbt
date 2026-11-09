@@ -244,11 +244,11 @@ test_file_limits(struct mbt_session *s)
 }
 
 /*
- * With no IPv4 UDP socket, a uTP dial to an IPv4 peer cannot start. The dial
- * must use TCP, or a torrent with one peer waits forever.
+ * A fixed port whose IPv4 UDP another socket holds fails with EADDRINUSE.
+ * A session with TCP only on that port still dials and accepts.
  */
 static void
-test_dial_without_udp4(struct mbt_ev *ev, const unsigned char *enc, size_t enc_len)
+test_fixed_port_udp4_busy(struct mbt_ev *ev, const unsigned char *enc, size_t enc_len)
 {
 	struct sockaddr_in sa = {.sin_family = AF_INET};
 	socklen_t alen = sizeof(sa);
@@ -273,6 +273,8 @@ test_dial_without_udp4(struct mbt_ev *ev, const unsigned char *enc, size_t enc_l
 	cfg.disable_utp = 0;
 	cfg.listen_port = ntohs(sa.sin_port);
 	cfg.default_storage = mbt_storage_memory_storage(lm);
+	assert(mbt_session_new(&leech, &cfg) == -EADDRINUSE);
+	cfg.disable_utp = 1;
 	assert(mbt_session_new(&leech, &cfg) == 0);
 	assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, &t) == 0);
 	assert(mbt_session_add_peer(leech, mbt_torrent_infohash(t), "127.0.0.1",
@@ -311,7 +313,7 @@ main(void)
 	test_remove_while_dialing(s, ev, enc, enc_len);
 	test_file_limits(s);
 	test_fallback_private(s);
-	test_dial_without_udp4(ev, enc, enc_len);
+	test_fixed_port_udp4_busy(ev, enc, enc_len);
 	free(enc);
 
 	mbt_session_free(s);

@@ -22,12 +22,13 @@
 #include "parse.h"
 #include "banned.h"
 
+/* Nonblocking, and closed in a child after exec. */
 static int
 make_nonblock(int fd)
 {
 	int flags = fcntl(fd, F_GETFL);
-	if (flags < 0) return -1;
-	return fcntl(fd, F_SETFL, flags | O_NONBLOCK | O_CLOEXEC);
+	if (flags < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return -1;
+	return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 }
 
 static int
@@ -74,8 +75,8 @@ bind_udp(int family, uint16_t port)
 	if (fd < 0) return -errno;
 	make_nonblock(fd);
 
+	/* No SO_REUSEADDR: on Linux two sockets would split the packets. */
 	int yes = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 	if (family == AF_INET6)
 		setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &yes, sizeof(yes));
 
@@ -101,6 +102,25 @@ bind_udp(int family, uint16_t port)
 	return fd;
 }
 
+/* One family is up, but another socket holds the port in the other one. */
+static int
+listener_in_use(const struct mbt_listener *l)
+{
+	return l->fd4 == -EADDRINUSE || l->fd6 == -EADDRINUSE;
+}
+
+/* Close what is open, and return the error: EADDRINUSE first. */
+static int
+listener_fail(struct mbt_listener *l)
+{
+	int rv = listener_in_use(l) ? -EADDRINUSE : l->fd4;
+
+	if (l->fd4 >= 0) close(l->fd4);
+	if (l->fd6 >= 0) close(l->fd6);
+	l->fd4 = l->fd6 = -1;
+	return rv;
+}
+
 int
 mbt_listen_tcp(struct mbt_listener *l, struct mbt_ev *ev, uint16_t port,
                mbt_ev_io_cb cb, void *arg)
@@ -119,8 +139,8 @@ mbt_listen_tcp(struct mbt_listener *l, struct mbt_ev *ev, uint16_t port,
 	l->fd6 = bind_listen_tcp(AF_INET6, port);
 	l->port = port;
 
-	if (l->fd4 < 0 && l->fd6 < 0)
-		return l->fd4; /* both failed, return first error */
+	if (listener_in_use(l) || (l->fd4 < 0 && l->fd6 < 0))
+		return listener_fail(l);
 
 	int rv;
 	if (l->fd4 >= 0) {
@@ -153,8 +173,8 @@ mbt_listen_udp(struct mbt_listener *l, struct mbt_ev *ev, uint16_t port,
 	l->fd6 = bind_udp(AF_INET6, port);
 	l->port = port;
 
-	if (l->fd4 < 0 && l->fd6 < 0)
-		return l->fd4;
+	if (listener_in_use(l) || (l->fd4 < 0 && l->fd6 < 0))
+		return listener_fail(l);
 
 	int rv2;
 	if (l->fd4 >= 0) {
