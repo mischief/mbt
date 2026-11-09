@@ -1623,7 +1623,6 @@ mbt_session_default(struct mbt_session **out, const char *path)
 		.ev = ev,
 		.default_storage = mbt_storage_file_new(path),
 		.default_data_dir = path,
-		.picker = mbt_picker_sequential,
 		.listen_port = 6881,
 	};
 

@@ -107,7 +107,7 @@ MBT_API void mbt_session_free(struct mbt_session *s);
 
 /*
  * Sensible defaults: platform event backend, file storage at `path`,
- * random piece picker, listen on port 6881.
+ * rarest-first piece picker, listen on port 6881.
  */
 MBT_API int mbt_session_default(struct mbt_session **out, const char *path);
 

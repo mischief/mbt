@@ -3107,6 +3107,12 @@ mbt_torrent_infohash(struct mbt_torrent *t)
 	return t->ih;
 }
 
+mbt_picker_fn
+mbt_torrent_picker(const struct mbt_torrent *t)
+{
+	return t->picker;
+}
+
 const char *
 mbt_torrent_name(struct mbt_torrent *t)
 {

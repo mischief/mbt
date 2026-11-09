@@ -80,6 +80,7 @@ MBT_API struct mbt_peerdb *mbt_torrent_peerdb(struct mbt_torrent *t);
 
 /* Query */
 MBT_API struct mbt_infohash *mbt_torrent_infohash(struct mbt_torrent *t);
+MBT_API mbt_picker_fn mbt_torrent_picker(const struct mbt_torrent *t);
 MBT_API const char *mbt_torrent_name(struct mbt_torrent *t);
 MBT_API const char *mbt_torrent_data_dir(struct mbt_torrent *t);
 MBT_API const void *mbt_torrent_metadata(struct mbt_torrent *t, size_t *len_out);
