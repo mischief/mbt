@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: ISC
-.Dd June 9, 2026
+.Dd November 8, 2026
 .Dt MBT_SESSION 3
 .Os
 .Sh NAME
@@ -38,6 +38,7 @@
 .Nm mbt_session_disable_lsd ,
 .Nm mbt_session_add_peer ,
 .Nm mbt_session_reannounce ,
+.Nm mbt_session_set_external_addr ,
 .Nm mbt_session_set_callbacks ,
 .Nm mbt_session_set_upload_rate ,
 .Nm mbt_session_set_download_rate ,
@@ -120,6 +121,8 @@
 .Fn mbt_session_add_peer "struct mbt_session *s" "struct mbt_infohash *ih" "const char *addr" "uint16_t port"
 .Ft int
 .Fn mbt_session_reannounce "struct mbt_session *s" "struct mbt_infohash *ih"
+.Ft int
+.Fn mbt_session_set_external_addr "struct mbt_session *s" "const char *addr" "uint16_t port"
 .Ft int
 .Fn mbt_session_set_callbacks "struct mbt_session *s" "struct mbt_session_callbacks *cb"
 .Ft void
@@ -345,6 +348,10 @@ the dials and accepts that
 .Fa max_connections
 stopped, the web seed requests now, the torrents that wait for a web seed
 request slot, and the asks for a slot that found none.
+.Fa same_nat_skipped
+counts the dials not made to our public address, and
+.Fa hairpin
+is 1 or 0 when a dial there shows if the NAT hairpins, or -1.
 .Sh CONNECTIONS
 .Fa max_peers
 in
@@ -355,6 +362,32 @@ limits the peer sockets of the whole session: connected peers, dials and
 accepts that wait for a handshake.
 At the limit the session makes no dial and closes each new accept.
 The default 0 sets no limit.
+.Sh HAIRPIN NAT
+Trackers, DHT and PEX give the public address of the NAT for each host
+behind it, ours too.
+A NAT without hairpin refuses a dial from inside to its public address.
+The session learns its public address from PCP, from
+.Fn mbt_session_set_external_addr ,
+or from the BEP 10 yourip of peers at two IP addresses.
+A dial to that address and to our listen port, or to the mapped
+.Fa port ,
+is a dial to us, and the session does not make it.
+.Pp
+The first dial to another port there is a probe, over TCP.
+Other dials to the address wait for its result.
+If the probe connects, the NAT hairpins, and all dials go out.
+If it fails, the session makes no dial to the address for 30 minutes, then
+probes again.
+Incoming connections are always accepted.
+Loopback and private addresses are public only from PCP or
+.Fn mbt_session_set_external_addr .
+.Pp
+.Fn mbt_session_set_external_addr
+returns 0, or
+.Er EINVAL
+as a negative value if
+.Fa addr
+is not an IP address.
 .Sh PORT MAPPING
 With
 .Fa enable_pcp

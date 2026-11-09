@@ -128,6 +128,20 @@ local function check()
 		assert(not pcall(mbt.session, {timers = {[t] = -1}}), t)
 		assert(mbt.session{timers = {[t] = 1}}):close()
 	end
+
+	-- Our public address: a refused dial there shows no hairpin.
+	local h = assert(mbt.session{dir = tmp .. "/b", utp = false, dht = false, lsd = false})
+	local st = h:stats()
+	assert(st.same_nat_skipped == 0 and st.hairpin == nil)
+	assert(h:set_external_addr("not an address") == nil)
+	assert(h:set_external_addr("127.0.0.1", 7777))
+	local ht = assert(h:add_infohash(string.rep("ef", 20)))
+	assert(ht:add_peer("127.0.0.1", 1))
+	mbt.run(function()
+		assert(wait(function() return h:stats().hairpin ~= nil end, 3000))
+	end)
+	assert(h:stats().hairpin == false)
+	h:close()
 end
 
 local ok, err = pcall(check)

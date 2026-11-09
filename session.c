@@ -101,10 +101,39 @@ struct pending_connect {
 	char addr[INET6_ADDRSTRLEN];
 	uint16_t port;
 	enum mbt_peer_source source;
+	bool hairpin_probe;     /* a dial to our public address */
 	STAILQ_ENTRY(pending_connect) next;
 };
 
 STAILQ_HEAD(pending_connect_list, pending_connect);
+
+/* Does a dial to our public address come back to the LAN? */
+enum hairpin { HAIRPIN_UNKNOWN, HAIRPIN_PROBING, HAIRPIN_YES, HAIRPIN_NO };
+
+#define HAIRPIN_RETRY_SEC 1800
+#define HAIRPIN_PROBE_SLACK_SEC 5
+
+struct self_addr;
+static struct self_addr *self_add(struct mbt_session *s, const char *addr);
+static void self_set_public(struct self_addr *e, uint16_t port);
+static int session_hairpin_state(struct mbt_session *s);
+static void session_hairpin_result(struct mbt_session *s, const char *addr, bool ok);
+
+/*
+ * One of our addresses. A public one comes from PCP, from the API, or from
+ * the BEP 10 "yourip" of peers at two IPs. Other hosts behind our NAT share
+ * it. Without hairpin NAT, a dial to it fails, so after one failed dial the
+ * session skips it for HAIRPIN_RETRY_SEC.
+ */
+struct self_addr {
+	char addr[INET6_ADDRSTRLEN];
+	time_t seen;
+	char reporter[INET6_ADDRSTRLEN];  /* the first peer that said so */
+	bool public;
+	uint16_t port;                    /* our mapped port there, or 0 */
+	enum hairpin hairpin;
+	time_t until;                     /* end of a probe, or of HAIRPIN_NO */
+};
 
 /* Outgoing uTP connect: conn already established by utp stack,
  * eventcb fires when connected or on error. */
@@ -219,10 +248,8 @@ struct mbt_session {
 	 * skip one address on our own listen port.
 	 */
 #define SELF_ADDRS 8
-	struct {
-		char addr[INET6_ADDRSTRLEN];
-		time_t seen;
-	} self_addrs[SELF_ADDRS];
+	struct self_addr self_addrs[SELF_ADDRS];
+	uint64_t same_nat_skipped;
 	/* Listen socket (TCP) */
 	struct mbt_listener listener;
 
@@ -318,6 +345,7 @@ session_pcp_on_map(const char *addr, uint16_t port, uint32_t lifetime, void *arg
 	int changed = strcmp(s->external_addr, addr) != 0 || s->external_port != port;
 	snprintf(s->external_addr, sizeof(s->external_addr), "%s", addr);
 	s->external_port = port;
+	self_set_public(self_add(s, addr), port);
 	if (changed)
 		session_reannounce_all(s);
 	/* Success — cancel retry timer */
@@ -590,6 +618,9 @@ pending_connect_mark_failed(struct pending_connect *pc)
 {
 	struct mbt_session *s = pc->session;
 	struct session_torrent *st;
+
+	if (pc->hairpin_probe)
+		session_hairpin_result(s, pc->addr, false);
 	STAILQ_FOREACH(st, &s->torrents, next) {
 		if (st->torrent != pc->torrent)
 			continue;
@@ -643,6 +674,10 @@ pending_connect_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	}
 
 	mbt_log_debug(MBT_LOG_SESSION, "connected to %s:%hu", pc->addr, pc->port);
+	if (pc->hairpin_probe) {
+		session_hairpin_result(s, pc->addr, true);
+		pc->hairpin_probe = false;
+	}
 
 	/* Free connect watcher before creating conn (conn registers its own) */
 	mbt_ev_io_free(pc->io);
@@ -1996,6 +2031,8 @@ mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out)
 	out->bytes_uploaded = mbt_session_bytes_uploaded(s);
 	out->connections = session_conn_count(s);
 	out->dials_capped = s->dials_capped;
+	out->same_nat_skipped = s->same_nat_skipped;
+	out->hairpin = session_hairpin_state(s);
 	out->accepts_capped = s->accepts_capped;
 	out->webseed_requests = s->webseed_active;
 	out->webseed_waiting = session_webseed_nwaiting(s);
@@ -3142,40 +3179,184 @@ mbt_session_utp_ctx(struct mbt_session *s)
 	return s ? s->utp_ctx : NULL;
 }
 
-/* Remember addr as one of ours (see self_addrs). Replaces the oldest entry. */
+static struct self_addr *
+self_find(struct mbt_session *s, const char *addr)
+{
+	for (int i = 0; i < SELF_ADDRS; i++)
+		if (s->self_addrs[i].addr[0] && strcmp(s->self_addrs[i].addr, addr) == 0)
+			return &s->self_addrs[i];
+	return NULL;
+}
+
+/* Find or add addr. A new entry takes the oldest slot, public ones last. */
+static struct self_addr *
+self_add(struct mbt_session *s, const char *addr)
+{
+	struct self_addr *e = self_find(s, addr), *slot = &s->self_addrs[0];
+
+	if (e == NULL) {
+		for (int i = 1; i < SELF_ADDRS; i++) {
+			struct self_addr *c = &s->self_addrs[i];
+
+			if (c->public != slot->public ? !c->public : c->seen < slot->seen)
+				slot = c;
+		}
+		mbt_log_info(MBT_LOG_SESSION, "learned own address %s", addr);
+		e = slot;
+		memset(e, 0, sizeof(*e));
+		snprintf(e->addr, sizeof(e->addr), "%s", addr);
+	}
+	e->seen = time(NULL);
+	return e;
+}
+
+/* Not loopback, link-local, RFC 1918 or a unique local IPv6 address. */
+static bool
+addr_is_global(const char *addr)
+{
+	struct in_addr a4;
+	struct in6_addr a6;
+
+	if (inet_pton(AF_INET, addr, &a4) == 1) {
+		uint32_t a = ntohl(a4.s_addr);
+
+		return (a >> 24) != 127 && (a >> 24) != 10 && (a >> 16) != 0xa9fe &&
+		       (a >> 20) != 0xac1 && (a >> 16) != 0xc0a8 && (a >> 24) != 0;
+	}
+	if (inet_pton(AF_INET6, addr, &a6) == 1)
+		return !IN6_IS_ADDR_LOOPBACK(&a6) && !IN6_IS_ADDR_LINKLOCAL(&a6) &&
+		       (a6.s6_addr[0] & 0xfe) != 0xfc && !IN6_IS_ADDR_UNSPECIFIED(&a6);
+	return false;
+}
+
+static void
+self_set_public(struct self_addr *e, uint16_t port)
+{
+	if (!e->public)
+		mbt_log_info(MBT_LOG_SESSION, "public address %s", e->addr);
+	e->public = true;
+	if (port)
+		e->port = port;
+}
+
+/* A connection to ourselves came from addr. A dial to it reached us. */
 void
 mbt_session_note_self_addr(struct mbt_session *s, const char *addr)
 {
-	int slot = 0;
+	struct self_addr *e;
 
 	if (!s || !addr || !addr[0])
 		return;
-	for (int i = 0; i < SELF_ADDRS; i++) {
-		if (strcmp(s->self_addrs[i].addr, addr) == 0) {
-			s->self_addrs[i].seen = time(NULL);
-			return;
-		}
-		if (s->self_addrs[i].seen < s->self_addrs[slot].seen)
-			slot = i;
-	}
-	mbt_log_info(MBT_LOG_SESSION, "learned own address %s", addr);
-	snprintf(s->self_addrs[slot].addr, sizeof(s->self_addrs[slot].addr), "%s", addr);
-	s->self_addrs[slot].seen = time(NULL);
+	e = self_add(s, addr);
+	if (e->public)
+		e->hairpin = HAIRPIN_YES;
 }
 
-/* Is addr:port us? Only our own listen port counts: another host behind the
- * same NAT shares the external address on a different port. */
+/* The peer at reporter sees us at addr. Peers at two IPs make it public. */
+void
+mbt_session_note_yourip(struct mbt_session *s, const char *addr, const char *reporter)
+{
+	struct self_addr *e;
+
+	if (!s || !addr || !addr[0] || !reporter)
+		return;
+	e = self_add(s, addr);
+	if (e->public || !addr_is_global(addr))
+		return;
+	if (e->reporter[0] == '\0')
+		snprintf(e->reporter, sizeof(e->reporter), "%s", reporter);
+	else if (strcmp(e->reporter, reporter) != 0)
+		self_set_public(e, 0);
+}
+
+int
+mbt_session_set_external_addr(struct mbt_session *s, const char *addr, uint16_t port)
+{
+	struct in6_addr a6;
+
+	ASSERT_RETURN(s, -EINVAL);
+	ASSERT_RETURN(addr, -EINVAL);
+	if (inet_pton(AF_INET, addr, &a6) != 1 && inet_pton(AF_INET6, addr, &a6) != 1)
+		return -EINVAL;
+	self_set_public(self_add(s, addr), port);
+	return 0;
+}
+
+/* -1 unknown, 0 no hairpin, 1 hairpin, for the public address seen last. */
+static int
+session_hairpin_state(struct mbt_session *s)
+{
+	struct self_addr *last = NULL;
+
+	for (int i = 0; i < SELF_ADDRS; i++) {
+		struct self_addr *e = &s->self_addrs[i];
+
+		if (e->public && (last == NULL || e->seen > last->seen))
+			last = e;
+	}
+	if (last == NULL || last->hairpin == HAIRPIN_UNKNOWN || last->hairpin == HAIRPIN_PROBING)
+		return -1;
+	return last->hairpin == HAIRPIN_YES;
+}
+
+/*
+ * A dial to addr: 1 to skip it, as no hairpin is known. Else 0, and *probe
+ * says the dial tells if hairpin works. One probe runs at a time.
+ */
+static int
+session_hairpin_check(struct mbt_session *s, const char *addr, bool *probe)
+{
+	struct self_addr *e = self_find(s, addr);
+	time_t now = time(NULL);
+
+	*probe = false;
+	if (e == NULL || !e->public || e->hairpin == HAIRPIN_YES)
+		return 0;
+	if (e->hairpin != HAIRPIN_UNKNOWN && now >= e->until)
+		e->hairpin = HAIRPIN_UNKNOWN;
+	if (e->hairpin == HAIRPIN_UNKNOWN) {
+		e->hairpin = HAIRPIN_PROBING;
+		e->until = now + (time_t)s->timers.connect_timeout + HAIRPIN_PROBE_SLACK_SEC;
+		*probe = true;
+		return 0;
+	}
+	return 1;
+}
+
+static void
+session_hairpin_result(struct mbt_session *s, const char *addr, bool ok)
+{
+	struct self_addr *e = self_find(s, addr);
+
+	if (e == NULL || !e->public || e->hairpin == HAIRPIN_YES)
+		return;
+	if (ok) {
+		mbt_log_info(MBT_LOG_SESSION, "hairpin NAT works at %s", addr);
+		e->hairpin = HAIRPIN_YES;
+		return;
+	}
+	mbt_log_info(MBT_LOG_SESSION, "no hairpin NAT at %s: no dials to it for %d s", addr,
+	             HAIRPIN_RETRY_SEC);
+	e->hairpin = HAIRPIN_NO;
+	e->until = time(NULL) + HAIRPIN_RETRY_SEC;
+}
+
+/*
+ * Is addr:port us? Only our own listen port, or our mapped port, counts:
+ * another host behind the same NAT shares the address on another port.
+ */
 int
 mbt_session_is_self(struct mbt_session *s, const char *addr, uint16_t port)
 {
-	if (!s || port != s->listen_port)
+	struct self_addr *e;
+
+	if (!s)
 		return 0;
-	if (s->external_addr[0] && strcmp(addr, s->external_addr) == 0)
+	if (s->external_addr[0] && strcmp(addr, s->external_addr) == 0 &&
+	    (port == s->listen_port || port == s->external_port))
 		return 1;
-	for (int i = 0; i < SELF_ADDRS; i++)
-		if (s->self_addrs[i].addr[0] && strcmp(s->self_addrs[i].addr, addr) == 0)
-			return 1;
-	return 0;
+	e = self_find(s, addr);
+	return e != NULL && (port == s->listen_port || (e->port != 0 && port == e->port));
 }
 
 /* Our external address from PCP ("" if unknown), for BEP 55 NoSelf. */
@@ -3259,6 +3440,14 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 			self->state = MBT_PEERDB_BANNED;
 		return 0;
 	}
+	bool probe = false;
+
+	if (!s->disable_tcp && session_hairpin_check(s, addr, &probe)) {
+		s->same_nat_skipped++;
+		mbt_log_debug(MBT_LOG_SESSION, "not dialing %s:%hu: our public address, no hairpin NAT",
+		              addr, port);
+		return 0;
+	}
 
 	/* Skip if already connected or connecting to this address */
 	STAILQ_FOREACH(pcc, &s->pending, next) {
@@ -3282,7 +3471,8 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 	 */
 	struct mbt_peer_entry *pe = mbt_peerdb_find(mbt_torrent_peerdb(st->torrent), addr, port);
 	int utp_no = pe && pe->utp_cap == MBT_UTP_NO;
-	if (!s->disable_utp && !utp_no && s->utp_ctx) {
+	/* A probe needs a clear answer, and only TCP gives one. */
+	if (!s->disable_utp && !utp_no && !probe && s->utp_ctx) {
 		struct sockaddr_storage dst;
 		socklen_t dstlen;
 		if (mbt_sockaddr_build(addr, port, &dst, &dstlen) < 0)
@@ -3321,6 +3511,8 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 	fd = mbt_connect_tcp(addr, port);
 	if (fd < 0) {
 		mbt_log_debug(MBT_LOG_SESSION, "connect to %s:%hu failed: %s", addr, port, strerror(-fd));
+		if (probe)
+			session_hairpin_result(s, addr, false);
 		return fd;
 	}
 
@@ -3342,6 +3534,7 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 	pc->torrent = st->torrent;
 	pc->fd = fd;
 	pc->source = source;
+	pc->hairpin_probe = probe;
 	snprintf(pc->addr, sizeof(pc->addr), "%s", addr);
 	pc->port = port;
 

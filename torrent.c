@@ -990,11 +990,9 @@ on_active(struct mbt_peer *p, void *arg)
 	struct torrent_peer *tp = find_torrent_peer(t, p);
 	if (!tp) return;
 
-	/* BEP 10 "yourip": the peer tells us our address as it sees it. One
-	 * peer could lie, but the worst a wrong entry does is make us skip
-	 * that address on our own listen port. */
+	/* BEP 10 "yourip": the peer tells us our address as it sees it. */
 	if (t->session && mbt_peer_yourip(p))
-		mbt_session_note_self_addr(t->session, mbt_peer_yourip(p));
+		mbt_session_note_yourip(t->session, mbt_peer_yourip(p), mbt_peer_addr(p));
 
 	/* Outgoing connections learn the peer id only now. */
 	if (!mbt_torrent_resolve_duplicate(t, p, mbt_peer_id(p),

@@ -1452,6 +1452,25 @@ l_session_stats(lua_State *L)
 	SET_INT("webseed_requests", st.webseed_requests);
 	SET_INT("webseed_waiting", st.webseed_waiting);
 	SET_INT("webseed_waits", st.webseed_waits);
+	SET_INT("same_nat_skipped", st.same_nat_skipped);
+	if (st.hairpin >= 0)
+		SET_BOOL("hairpin", st.hairpin);
+	return 1;
+}
+
+/* s:set_external_addr(addr[, port]): our public address. */
+static int
+l_session_set_external_addr(lua_State *L)
+{
+	struct lsession *ls = check_session(L, 1);
+	lua_Integer port = luaL_optinteger(L, 3, 0);
+	int rv;
+
+	luaL_argcheck(L, port >= 0 && port <= 65535, 3, "bad port");
+	rv = mbt_session_set_external_addr(ls->s, luaL_checkstring(L, 2), (uint16_t)port);
+	if (rv < 0)
+		return fail(L, rv);
+	lua_pushboolean(L, 1);
 	return 1;
 }
 
@@ -4148,6 +4167,7 @@ static const luaL_Reg session_methods[] = {
     {"listen_port", l_session_listen_port},
     {"dht_port", l_session_dht_port},
     {"pcp_status", l_session_pcp_status},
+    {"set_external_addr", l_session_set_external_addr},
     {"dht_bootstrap", l_session_dht_bootstrap},
     {"enable_dht", l_session_enable_dht},
     {"dht", l_session_dht},

@@ -191,6 +191,8 @@ struct mbt_session_stats {
 	uint64_t webseed_waits;   /* asks for a web seed slot that found none */
 	uint64_t dials_capped;    /* dials not made at max_connections */
 	uint64_t accepts_capped;  /* accepts closed at max_connections */
+	uint64_t same_nat_skipped; /* dials not made to our public address */
+	int hairpin;              /* our NAT hairpins: 1 yes, 0 no, -1 not known */
 };
 MBT_API void mbt_session_stats(struct mbt_session *s, struct mbt_session_stats *out);
 /* Fill out[MBT_SOURCE_COUNT], indexed by enum mbt_peer_source. */
@@ -205,6 +207,12 @@ MBT_API uint16_t mbt_session_dht_port(struct mbt_session *s);
  */
 MBT_API struct mbt_dht *mbt_session_dht(struct mbt_session *s);
 MBT_API uint16_t mbt_session_listen_port(struct mbt_session *s);
+/*
+ * State our public address, and our mapped port there or 0. A dial to that
+ * address and port is a dial to us. See mbt_session(3) for hairpin NAT.
+ */
+MBT_API int mbt_session_set_external_addr(struct mbt_session *s, const char *addr,
+                                          uint16_t port);
 /* flags: bit 0x04 = peer supports uTP (from PEX added.f) */
 MBT_API int mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
                          const char *addr, uint16_t port, enum mbt_peer_source source,

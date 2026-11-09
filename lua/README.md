@@ -192,8 +192,12 @@ reference. A session that the collector frees stops its transfers.
   for our torrents), `bytes_downloaded`, `bytes_uploaded`, `connections`
   (peer sockets now), and `dials_capped` and `accepts_capped` (the dials and
   accepts that `max_connections` stopped), `webseed_requests`,
-  `webseed_waiting` (torrents in line for a web seed request slot) and
-  `webseed_waits` (asks for a slot that found none).
+  `webseed_waiting` (torrents in line for a web seed request slot),
+  `webseed_waits` (asks for a slot that found none), `same_nat_skipped`
+  (dials not made to our public address) and `hairpin` (true or false once
+  a dial to our public address shows if the NAT hairpins, else nil).
+- `s:set_external_addr(addr[, port])` states our public address, and our
+  mapped port there. See HAIRPIN NAT in mbt_session(3).
 - `s:dht_bootstrap(addr, port)`, `s:reannounce()`.
 - `s:stop_announce()` sends event=stopped for all torrents, and returns the
   replies to wait for. `s:stops_pending()` counts them. Wait a short time
