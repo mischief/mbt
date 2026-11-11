@@ -71,8 +71,8 @@ int main(void)
 	/* Generate random infohash to avoid LAN interference */
 	snprintf(test_hash, sizeof(test_hash),
 	         "%08X%08X%08X%08X%08X",
-	         (unsigned)rand(), (unsigned)rand(), (unsigned)rand(),
-	         (unsigned)rand(), (unsigned)rand());
+	         arc4random(), arc4random(), arc4random(),
+	         arc4random(), arc4random());
 
 	mbt_ev_new_default(&ev);
 

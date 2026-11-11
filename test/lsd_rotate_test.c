@@ -11,7 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <unistd.h>
 
 #include "mbt/event.h"
 #include "mbt/infohash.h"
@@ -159,11 +158,10 @@ main(void)
 
 	mem = mbt_storage_memory_new();
 	assert(mem);
-	srand((unsigned)time(NULL) ^ (unsigned)getpid());
 	for (int i = 0; i < N; i++) {
 		snprintf(hashes[i], sizeof(hashes[i]), "%08x%08x%08x%08x%08x",
-		         (unsigned)rand(), (unsigned)rand(), (unsigned)rand(),
-		         (unsigned)rand(), (unsigned)i);
+		         arc4random(), arc4random(), arc4random(),
+		         arc4random(), (unsigned)i);
 		assert(mbt_infohash_new(&ih[i], MBT_INFOHASH_SHA1, hashes[i]) == 0);
 		mbt_infohash_string(ih[i], hashes[i], sizeof(hashes[i]));
 	}

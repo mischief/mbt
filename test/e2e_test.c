@@ -43,9 +43,14 @@ on_complete(struct mbt_torrent *t, void *arg)
 static void
 fill_test_data(uint8_t *buf, size_t len)
 {
-	srand(42);
-	for (size_t i = 0; i < len; i++)
-		buf[i] = rand() & 0xff;
+	uint32_t x = 42;
+
+	for (size_t i = 0; i < len; i++) {
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		buf[i] = x & 0xff;
+	}
 }
 
 /* Build .torrent in memory, return encoded buffer and hex infohash */

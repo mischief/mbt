@@ -261,7 +261,7 @@ test_many_pieces(void)
 	int n;
 
 	assert(s);
-	n = sprintf(s, "d4:infod6:lengthi%llue4:name1:a12:piece lengthi16384e6:pieces%zu:",
+	n = snprintf(s, 256, "d4:infod6:lengthi%llue4:name1:a12:piece lengthi16384e6:pieces%zu:",
 	    (unsigned long long)MANY_PIECES * 16384, plen);
 	memset(s + n, 'h', plen);
 	memcpy(s + n + plen, "ee", 2);
@@ -307,13 +307,13 @@ test_path_too_long(void)
 	size_t n;
 
 	assert(s);
-	n = (size_t)sprintf(s, "d4:infod5:filesld6:lengthi1e4:pathl");
+	n = (size_t)snprintf(s, cap, "d4:infod5:filesld6:lengthi1e4:pathl");
 	for (int i = 0; i < TOO_MANY_COMPONENTS; i++) {
-		n += (size_t)sprintf(s + n, "%d:", LONG_COMPONENT);
+		n += (size_t)snprintf(s + n, cap - n, "%d:", LONG_COMPONENT);
 		memset(s + n, 'p', LONG_COMPONENT);
 		n += LONG_COMPONENT;
 	}
-	n += (size_t)sprintf(s + n, "eee4:name1:a12:piece lengthi16384e"
+	n += (size_t)snprintf(s + n, cap - n, "eee4:name1:a12:piece lengthi16384e"
 	    "6:pieces20:aaaaaaaaaaaaaaaaaaaaee");
 	assert(parse_mi(s, n, &mi) == -EINVAL);
 	free(s);
@@ -391,7 +391,7 @@ test_torrent_pieces_marker(void)
 	SHA1Update(&ctx, (const uint8_t *)data, 4);
 	SHA1Final(hash, &ctx);
 
-	n += (size_t)sprintf(enc + n, "d4:infod1:a31:6:pieces20:bbbbbbbbbbbbbbbbbbbb"
+	n += (size_t)snprintf(enc + n, sizeof(enc) - n, "d4:infod1:a31:6:pieces20:bbbbbbbbbbbbbbbbbbbb"
 	    "6:lengthi4e4:name1:a12:piece lengthi16384e6:pieces20:");
 	memcpy(enc + n, hash, HASH_LEN);
 	n += HASH_LEN;
