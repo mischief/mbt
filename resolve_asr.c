@@ -54,6 +54,9 @@ gai_to_errno(int gai_err)
 	case EAI_NONAME:  return -ENOENT;
 	case EAI_AGAIN:   return -EAGAIN;
 	case EAI_MEMORY:  return -ENOMEM;
+#ifdef EAI_NODATA
+	case EAI_NODATA:  return -ENOENT;
+#endif
 	case EAI_FAIL:    return -EIO;
 	default:          return -EIO;
 	}

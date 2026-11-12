@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: ISC
-/* A failed announce retries with backoff, and a good tracker sets the pace. */
+/*
+ * A failed announce retries with backoff, a good tracker sets the pace, and
+ * the log names the tracker that failed.
+ */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +28,7 @@ static char tmpdir[] = "/tmp/mbt_retry_XXXXXX";
 /* The reply to each call to tracker a, then to all later calls. */
 static const char *script[8];
 static int calls_a, calls_b, started_a;
+static const char *trackers[2];
 
 static int
 fake_http(struct mbt_http_request *req, mbt_http_done_fn done, void *done_arg, void *arg)
@@ -50,7 +55,7 @@ fake_http(struct mbt_http_request *req, mbt_http_done_fn done, void *done_arg, v
 }
 
 static void
-encode(const char *name, int two_trackers, unsigned char **enc, size_t *len)
+encode(const char *name, unsigned char **enc, size_t *len)
 {
 	struct mbt_metainfo *mi;
 	char path[256];
@@ -63,15 +68,14 @@ encode(const char *name, int two_trackers, unsigned char **enc, size_t *len)
 	fclose(fp);
 	assert(mbt_metainfo_new(&mi) == 0);
 	assert(mbt_metainfo_set_content(mi, path, 16384) == 0);
-	assert(mbt_metainfo_add_tracker(mi, "http://a.invalid/announce") == 0);
-	if (two_trackers)
-		assert(mbt_metainfo_add_tracker(mi, "http://b.invalid/announce") == 0);
+	for (int i = 0; i < 2 && trackers[i]; i++)
+		assert(mbt_metainfo_add_tracker(mi, trackers[i]) == 0);
 	assert(mbt_metainfo_encode(mi, enc, len) == 0);
 	mbt_metainfo_free(mi);
 }
 
 static struct mbt_session *
-start(const char *name, int two_trackers)
+start(const char *name, const char *second)
 {
 	struct mbt_session *s;
 	unsigned char *enc;
@@ -88,7 +92,9 @@ start(const char *name, int two_trackers)
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_dht(s);
 	mbt_session_disable_lsd(s);
-	encode(name, two_trackers, &enc, &len);
+	trackers[0] = "http://a.invalid/announce";
+	trackers[1] = second;
+	encode(name, &enc, &len);
 	assert(mbt_session_add_torrent_buf(s, enc, len, NULL, NULL) == 0);
 	free(enc);
 	return s;
@@ -112,7 +118,7 @@ test_first_announce(void)
 
 	memset(script, 0, sizeof(script));
 	script[2] = script[3] = REPLY_900;
-	s = start("first", 0);
+	s = start("first", NULL);
 	run(10, 3);
 	assert(calls_a == 3);
 	assert(started_a == 3);
@@ -132,7 +138,7 @@ test_later_failure(void)
 	memset(script, 0, sizeof(script));
 	script[0] = REPLY_1;
 	script[2] = script[3] = REPLY_900;
-	s = start("later", 0);
+	s = start("later", NULL);
 	/* tracker_min_interval 1 lets the reply of 1 s set the pace. */
 	run(4, 3);
 	assert(calls_a == 3);
@@ -148,12 +154,52 @@ test_dead_tracker(void)
 	struct mbt_session *s;
 
 	memset(script, 0, sizeof(script));
-	s = start("dead", 1);
+	s = start("dead", "http://b.invalid/announce");
 	run(3, 0);
 	assert(calls_a == 1);
 	assert(calls_b == 1);
 	mbt_session_free(s);
 	mbt_storage_memory_destroy(mem);
+}
+
+static char logged[8192];
+
+static void
+log_cb(enum mbt_log_level level, enum mbt_log_component comp, const char *fmt,
+       va_list ap, void *arg)
+{
+	size_t n = strlen(logged);
+
+	(void)level;
+	(void)comp;
+	(void)arg;
+	if (n + 2 < sizeof(logged)) {
+		vsnprintf(logged + n, sizeof(logged) - n - 1, fmt, ap);
+		n = strlen(logged);
+		logged[n] = '\n';
+		logged[n + 1] = '\0';
+	}
+}
+
+/* The log names each tracker that failed, and a bad host as such. */
+static void
+test_log(void)
+{
+	struct mbt_session *s;
+
+	memset(script, 0, sizeof(script));
+	logged[0] = '\0';
+	mbt_log_set(log_cb, NULL);
+	s = start("log", "udp://nohost.invalid:6969/announce");
+	for (time_t end = time(NULL) + 10; time(NULL) < end && !strstr(logged, "udp:");)
+		mbt_ev_step(ev, 10);
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(mem);
+	mbt_log_set(NULL, NULL);
+	fputs(logged, stdout);
+	assert(strstr(logged, "tracker announce failed: http://a.invalid/announce: "));
+	assert(strstr(logged, "tracker announce failed: udp://nohost.invalid:6969/announce: "
+	    "host not found\n"));
 }
 
 int
@@ -166,6 +212,7 @@ main(void)
 	test_first_announce();
 	test_later_failure();
 	test_dead_tracker();
+	test_log();
 	mbt_ev_destroy(ev);
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", tmpdir);
 	assert(system(cmd) == 0);

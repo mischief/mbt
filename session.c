@@ -2356,6 +2356,9 @@ session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *ar
 			ts->peers = ctx->peers;
 		}
 	}
+	if (err < 0)
+		mbt_log_info(MBT_LOG_SESSION, "tracker announce failed: %s: %s", ctx->url,
+		             err == -ENOENT ? "host not found" : strerror(-err));
 	ctx->done = 1;
 	if (!ctx->in_call) {
 		LIST_REMOVE(ctx, entry);
@@ -2368,7 +2371,6 @@ session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *ar
 		torrent_webseed_sources_empty(st->torrent);
 
 	if (err < 0) {
-		mbt_log_info(MBT_LOG_SESSION, "tracker announce failed: %s", strerror(-err));
 		if (st)
 			session_announce_retry(s, st);
 		return;
