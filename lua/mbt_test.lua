@@ -227,14 +227,14 @@ do
 end
 
 -- transfer over loopback, then a magnet fetch from the same seed
-local port = 20000 + (os.time() * 7 + math.floor(os.clock() * 1e6)) % 30000
-local seed = assert(mbt.session{dir = tmp .. "/seed", port = port, utp = false})
-local leech = assert(mbt.session{dir = tmp .. "/leech", port = port + 1,
+local seed = assert(mbt.session{dir = tmp .. "/seed", utp = false})
+local port = seed:listen_port()
+local leech = assert(mbt.session{dir = tmp .. "/leech",
     utp = false, picker = "sequential"})
 
 local done = {}
 local fetch
-fetch = assert(mbt.session{dir = tmp .. "/magnet", port = port + 2, utp = false,
+fetch = assert(mbt.session{dir = tmp .. "/magnet", utp = false,
     on_complete = function(t)
 	done[#done + 1] = t:infohash()
 	assert(t:complete())
@@ -248,7 +248,7 @@ mbt.run(function()
 	assert(st:wait())
 	assert(st:complete())
 	assert(st:state() == "seeding")
-	assert(seed:listen_port() == port)
+	assert(port > 0)
 
 	local t = assert(leech:add_torrent_file(torrent_path))
 	assert(t:name() == "data.bin")

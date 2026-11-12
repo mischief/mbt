@@ -16,8 +16,10 @@ f:close()
 local torrent = assert(mbt.create(path, {piece_length = 16384}))
 
 local function check()
-	math.randomseed(os.time())
-	local port = 20000 + math.random(20000)
+	-- A port that is free now: the node comes up on it later.
+	local probe = assert(mbt.dht())
+	local port = probe:port()
+	probe:close()
 	local boot = {"127.0.0.1:" .. port}
 	local timers = {maintain_interval = 1, dht_retry = 1}
 	local seed = assert(mbt.session{dir = tmp .. "/seed", dht = true, dht_bootstrap = boot,

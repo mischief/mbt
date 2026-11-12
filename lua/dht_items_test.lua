@@ -21,10 +21,9 @@ local pk = mbt.ed25519_public_key(seed)
 local salt = "feed"
 
 local function check()
-	math.randomseed(os.time())
-	local port = 20000 + math.random(20000)
-	local s = assert(mbt.session{dir = tmp, port = port, dht = true, dht_bootstrap = false})
-	local off = assert(mbt.session{dir = tmp, port = port + 1})
+	local s = assert(mbt.session{dir = tmp, dht = true, dht_bootstrap = false})
+	local port = s:listen_port()
+	local off = assert(mbt.session{dir = tmp})
 	assert(off:dht() == nil)
 
 	local d = assert(s:dht())
@@ -79,7 +78,7 @@ local function check()
 		-- Waits on the handle end when DHT goes off, and the handle says so.
 		-- A silent node keeps each lookup open for a while.
 		local function silent()
-			assert(d:bootstrap("127.0.0.1", port + 3))
+			assert(d:bootstrap("127.0.0.1", 1))
 		end
 		silent()
 		local results = {}
@@ -130,7 +129,7 @@ local function check()
 		assert(bad == nil and why, why)
 		assert(again:import(state))
 		again:close()
-		local s2 = assert(mbt.session{dir = tmp, port = port + 5, dht = true,
+		local s2 = assert(mbt.session{dir = tmp, dht = true,
 		    dht_bootstrap = false, dht_state = state})
 		assert(s2:dht():id() == nodes[1]:id())
 		s2:close()
@@ -142,13 +141,14 @@ local function check()
 	end)
 
 	-- A handle keeps its session alive after the last session reference goes.
-	local s2 = assert(mbt.session{dir = tmp, port = port + 2, dht = true,
+	local s2 = assert(mbt.session{dir = tmp, dht = true,
 	    dht_bootstrap = false})
+	local port2 = s2:listen_port()
 	local h = assert(s2:dht())
 	s2 = nil
 	collectgarbage()
 	collectgarbage()
-	assert(h:port() == port + 2)
+	assert(h:port() == port2)
 	h = nil
 	collectgarbage()
 	collectgarbage()
