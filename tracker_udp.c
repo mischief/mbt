@@ -39,7 +39,14 @@ enum {
 
 /* BEP 15: a client can use a connection ID for one minute. */
 #define CONN_ID_USEC (60 * 1000000ULL)
-#define UDP_TIMEOUT_USEC (15 * 1000000ULL)
+/*
+ * UDP can lose a packet: send each request up to UDP_SENDS times, and wait
+ * twice as long after each send. A connect or announce fails after
+ * UDP_TIMEOUT_USEC in all.
+ */
+#define UDP_RESEND_USEC (5 * 1000000ULL)
+#define UDP_SENDS 3
+#define UDP_TIMEOUT_USEC (UDP_RESEND_USEC * ((1u << UDP_SENDS) - 1))
 
 enum udp_state {
 	STATE_WAIT_CONNECT,       /* another announce to the same tracker connects */
@@ -57,6 +64,7 @@ struct udp_tracker {
 
 	enum udp_state state;
 	uint32_t transaction_id;
+	int sends;                /* of the request now in flight */
 	uint64_t connection_id;
 	bool cached_id;           /* the announce uses a connection ID from the cache */
 
@@ -94,7 +102,8 @@ struct mbt_tracker_group {
 
 static void udp_group_dispatch(struct mbt_tracker_group *g, const uint8_t *buf, size_t n,
                                const struct sockaddr *src);
-static int udp_send_announce(struct udp_tracker *ut);
+static int udp_send_announce(struct udp_tracker *ut, bool again);
+static void udp_arm(struct udp_tracker *ut);
 static void udp_fail(struct udp_tracker *ut, int err);
 static void udp_group_maybe_free(struct mbt_tracker_group *g);
 
@@ -308,9 +317,9 @@ udp_wake_waiters(struct mbt_tracker_group *g, const struct sockaddr_storage *add
 		if (rv == 0) {
 			w->connection_id = id;
 			w->cached_id = true;
-			rv = udp_send_announce(w);
+			rv = udp_send_announce(w, false);
 			if (rv == 0)
-				mbt_ev_timer_mod(w->timer, UDP_TIMEOUT_USEC);
+				udp_arm(w);
 		}
 		if (rv < 0) {
 			w->cached_id = false;
@@ -338,14 +347,35 @@ udp_fail(struct udp_tracker *ut, int err)
 	udp_cleanup(ut);
 }
 
+/* Wait for the reply to the last send, or for the connect of another announce. */
+static void
+udp_arm(struct udp_tracker *ut)
+{
+	if (ut->state == STATE_WAIT_CONNECT)
+		mbt_ev_timer_mod(ut->timer, UDP_TIMEOUT_USEC);
+	else
+		mbt_ev_timer_mod(ut->timer, UDP_RESEND_USEC << (ut->sends - 1));
+}
+
+/* again: send the same request, with the same transaction ID. */
+static void
+udp_next_send(struct udp_tracker *ut, bool again)
+{
+	if (!again) {
+		ut->transaction_id = arc4random();
+		ut->sends = 0;
+	}
+	ut->sends++;
+}
+
 static int
-udp_send_connect(struct udp_tracker *ut)
+udp_send_connect(struct udp_tracker *ut, bool again)
 {
 	uint8_t buf[16];
 	uint64_t magic = htobe64(UDP_TRACKER_MAGIC);
 	uint32_t action = htobe32(ACTION_CONNECT);
 
-	ut->transaction_id = arc4random();
+	udp_next_send(ut, again);
 	uint32_t tid = htobe32(ut->transaction_id);
 
 	memcpy(buf, &magic, 8);
@@ -357,14 +387,14 @@ udp_send_connect(struct udp_tracker *ut)
 }
 
 static int
-udp_send_announce(struct udp_tracker *ut)
+udp_send_announce(struct udp_tracker *ut, bool again)
 {
 	uint8_t buf[98];
 	memset(buf, 0, sizeof(buf));
 
 	uint64_t cid = htobe64(ut->connection_id);
 	uint32_t action = htobe32(ACTION_ANNOUNCE);
-	ut->transaction_id = arc4random();
+	udp_next_send(ut, again);
 	uint32_t tid = htobe32(ut->transaction_id);
 
 	memcpy(buf, &cid, 8);                         /* connection_id */
@@ -404,13 +434,13 @@ udp_on_connect_reply(struct udp_tracker *ut, const uint8_t *buf)
 	udp_conn_id_put(ut->group, &ut->addr, ut->connection_id);
 
 	mbt_log_debug(MBT_LOG_SESSION, "tracker: connect OK, sending announce");
-	int rv = udp_send_announce(ut);
+	int rv = udp_send_announce(ut, false);
 	udp_wake_waiters(ut->group, &ut->addr, 0, ut->connection_id);
 	if (rv < 0) {
 		udp_fail(ut, rv);
 		return;
 	}
-	mbt_ev_timer_mod(ut->timer, UDP_TIMEOUT_USEC);
+	udp_arm(ut);
 }
 
 static void
@@ -496,10 +526,19 @@ static void
 udp_on_timeout(struct mbt_ev_timer *timer, void *v)
 {
 	struct udp_tracker *ut = v;
+	int rv = -ETIMEDOUT;
 	(void)timer;
 
-	mbt_log_info(MBT_LOG_SESSION, "tracker: timeout");
-	udp_fail(ut, -ETIMEDOUT);
+	if (ut->sends < UDP_SENDS && ut->state == STATE_CONNECT_SENT)
+		rv = udp_send_connect(ut, true);
+	else if (ut->sends < UDP_SENDS && ut->state == STATE_ANNOUNCE_SENT)
+		rv = udp_send_announce(ut, true);
+	if (rv == 0) {
+		mbt_log_debug(MBT_LOG_SESSION, "tracker: no reply, send %d", ut->sends);
+		udp_arm(ut);
+		return;
+	}
+	udp_fail(ut, rv);
 }
 
 /* Parse "udp://host:port/announce" or "udp://[ipv6]:port/announce" */
@@ -676,14 +715,15 @@ udp_start(struct udp_announce_ctx *ctx, struct sockaddr_storage *addr, socklen_t
 	if (c) {
 		ut->connection_id = c->id;
 		ut->cached_id = true;
-		rv = udp_send_announce(ut);
+		rv = udp_send_announce(ut, false);
 	} else {
-		rv = udp_send_connect(ut);
+		rv = udp_send_connect(ut, false);
 		if (rv == 0)
 			udp_conn_id_pending(ut->group, &ut->addr);
 	}
 	if (rv < 0)
 		goto fail;
+	udp_arm(ut);
 	mbt_log_debug(MBT_LOG_SESSION, "tracker: UDP %s sent to %s:%hu",
 	              c ? "announce" : "connect", ctx->host, ctx->port);
 	return 0;

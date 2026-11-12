@@ -116,6 +116,8 @@ dht_find_test = executable('dht_find_test', 'dht_find_test.c', link_with: [libmb
 test('dht_find', dht_find_test, timeout: 30)
 tracker_retry_test = executable('tracker_retry_test', 'tracker_retry_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_retry', tracker_retry_test, timeout: 60)
+tracker_udp_resend_test = executable('tracker_udp_resend_test', 'tracker_udp_resend_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('tracker_udp_resend', tracker_udp_resend_test, timeout: 60)
 tracker_ip_test = executable('tracker_ip_test', 'tracker_ip_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_ip', tracker_ip_test, timeout: 30)
 tracker_pace_test = executable('tracker_pace_test', 'tracker_pace_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
