@@ -1,6 +1,7 @@
 #!/bin/sh
 # usage: mbt_get_test.sh mbt-get mbt-torrent
-# mbt-get: -F adds no public trackers, and a short fetch shows its real rate.
+# mbt-get: -F adds no public trackers, a short fetch shows its real rate, and
+# -m fetches only the metadata.
 set -u
 GET=$1
 TORRENT=$2
@@ -38,4 +39,15 @@ esac
 # 1433 KB over the 10 s window shows 143 KB/s.
 LAST=$(grep "pieces," "$DIR/fetch" | tail -1 | sed 's/.* \([0-9]*\) KB\/s.*/\1/')
 [ "$LAST" -gt 300 ] || fail "meter: $LAST KB/s"
+
+# -m: only the metadata, from the seed, as <infohash>.torrent.
+mkdir "$DIR/meta"
+MAG=$("$TORRENT" magnet "$DIR/pkg.torrent")
+IH=$(echo "$MAG" | sed "s/.*btih:\([0-9A-Fa-f]*\).*/\1/")
+OUT=$(timeout 30 "$GET" -m -F -q -o "$DIR/meta" "$IH" 2>"$DIR/metalog") ||
+	fail "-m: $(tail -3 "$DIR/metalog")"
+[ "$OUT" = "$DIR/meta/$IH.torrent" ] || fail "-m printed $OUT"
+[ "$("$TORRENT" magnet "$OUT")" = "$MAG" ] || fail "-m: other metadata"
+[ -z "$(ls "$DIR/meta" | grep -v torrent)" ] || fail "-m wrote data"
+"$GET" -m -F -q -o "$DIR/meta" "$DIR/pkg.torrent" 2>/dev/null && fail "-m took a .torrent"
 echo "mbt_get: ok"

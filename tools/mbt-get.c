@@ -6,9 +6,12 @@
 #include <unistd.h>
 #include <time.h>
 #include <err.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 
 #include "mbt/event.h"
+#include "mbt/infohash.h"
 #include "mbt/http_curl.h"
 #include "mbt/session.h"
 #include "mbt/torrent.h"
@@ -26,6 +29,9 @@ struct mbt_torrent;
 static struct mbt_session *session;
 static int seed_mode;
 static int no_progress;
+static const char *meta_dir; /* -m: write the .torrent here, then stop */
+static int meta_dfd = -1;
+static int meta_failed = 1;
 
 /* --- Callbacks --- */
 
@@ -127,6 +133,39 @@ on_complete(struct mbt_torrent *t, void *arg)
 		fprintf(stderr, "seeding...\n");
 }
 
+/* -m: write d4:info...e to <infohash>.torrent, then stop. */
+static void
+on_metadata(struct mbt_torrent *t, void *arg)
+{
+	char hex[65], name[80];
+	const void *info;
+	size_t len;
+	FILE *fp = NULL;
+	int fd;
+
+	(void)arg;
+	info = mbt_torrent_metadata(t, &len);
+	mbt_infohash_string(mbt_torrent_infohash(t), hex, sizeof(hex));
+	snprintf(name, sizeof(name), "%s.torrent", hex);
+	fd = openat(meta_dfd, name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0 && (fp = fdopen(fd, "wb")) == NULL)
+		close(fd);
+	if (fp == NULL) {
+		warn("%s/%s", meta_dir, name);
+	} else {
+		fputs("d4:info", fp);
+		fwrite(info, 1, len, fp);
+		fputs("e", fp);
+		if (fclose(fp) != 0) {
+			warn("%s/%s", meta_dir, name);
+		} else {
+			printf("%s/%s\n", meta_dir, name);
+			meta_failed = 0;
+		}
+	}
+	mbt_session_stop(session);
+}
+
 static void
 on_signal(int sig)
 {
@@ -138,13 +177,14 @@ on_signal(int sig)
 static void
 usage(const char *prog)
 {
-	fprintf(stderr, "usage: %s [-dFRqDPSLTU] [-e mode] [-l port] [-o dir] [-p max_peers] [-r KB/s] [-s strategy] [-w url] [-W pkts] <file.torrent | magnet:?... | infohash>\n", prog);
+	fprintf(stderr, "usage: %s [-dFmRqDPSLTU] [-e mode] [-l port] [-o dir] [-p max_peers] [-r KB/s] [-s strategy] [-w url] [-W pkts] <file.torrent | magnet:?... | infohash>\n", prog);
 	fprintf(stderr, "  -d            enable debug logging\n");
 	fprintf(stderr, "  -R            enable trace logging (all components, very verbose)\n");
 	fprintf(stderr, "  -q            suppress progress output\n");
 	fprintf(stderr, "  -D            enable DHT\n");
 	fprintf(stderr, "  -F            no fallback public trackers\n");
 	fprintf(stderr, "  -L            disable LSD (Local Service Discovery)\n");
+	fprintf(stderr, "  -m            fetch only the metadata: write <infohash>.torrent to dir\n");
 	fprintf(stderr, "  -P            enable PCP port mapping\n");
 	fprintf(stderr, "  -S            seed after download completes\n");
 	fprintf(stderr, "  -T            disable TCP (uTP only)\n");
@@ -183,7 +223,7 @@ main(int argc, char *argv[])
 	const char *webseeds[16];
 	int nwebseeds = 0;
 
-	while ((ch = getopt(argc, argv, "dhqDFPSLRTUe:l:o:p:r:s:w:W:")) != -1) {
+	while ((ch = getopt(argc, argv, "dhmqDFPSLRTUe:l:o:p:r:s:w:W:")) != -1) {
 		switch (ch) {
 		case 'w':
 			if (nwebseeds == 16)
@@ -216,6 +256,9 @@ main(int argc, char *argv[])
 			break;
 		case 'F':
 			no_fallback = 1;
+			break;
+		case 'm':
+			meta_dir = "";
 			break;
 		case 'P':
 			use_pcp = 1;
@@ -270,6 +313,12 @@ main(int argc, char *argv[])
 
 	if (argc < 1)
 		usage(argv[-optind]);
+	if (meta_dir) {
+		meta_dir = download_dir;
+		meta_dfd = open(meta_dir, O_RDONLY | O_DIRECTORY);
+		if (meta_dfd < 0)
+			err(1, "%s", meta_dir);
+	}
 
 	signal(SIGPIPE, SIG_IGN);
 	start_ms = now_ms();
@@ -319,18 +368,21 @@ main(int argc, char *argv[])
 		mbt_session_enable_dht(session);
 
 	/* Add torrent or magnet */
+	struct mbt_add_torrent_cfg add = {.no_storage = meta_dir != NULL};
 	if (strncmp(argv[0], "magnet:", 7) == 0) {
-		rv = mbt_session_add_magnet(session, argv[0], NULL, NULL);
+		rv = mbt_session_add_magnet(session, argv[0], &add, NULL);
 		if (rv < 0)
 			errx(1, "add_magnet: %s", strerror(-rv));
 	} else {
-		rv = mbt_session_add_torrent_file(session, argv[0], NULL, NULL);
+		rv = meta_dir ? -EINVAL : mbt_session_add_torrent_file(session, argv[0], NULL, NULL);
 		if (rv < 0 && strlen(argv[0]) == 40) {
 			/* Try as raw SHA1 infohash hex */
 			char mag[64];
 			snprintf(mag, sizeof(mag), "magnet:?xt=urn:btih:%.40s", argv[0]);
-			rv = mbt_session_add_magnet(session, mag, NULL, NULL);
+			rv = mbt_session_add_magnet(session, mag, &add, NULL);
 		}
+		if (rv < 0 && meta_dir)
+			errx(1, "-m takes a magnet or an infohash");
 		if (rv < 0)
 			errx(1, "add_torrent: %s", strerror(-rv));
 	}
@@ -353,8 +405,10 @@ main(int argc, char *argv[])
 			.on_verify_progress = on_verify_progress,
 			.on_verify_complete = on_verify_complete,
 		};
-		mbt_torrent_set_callbacks(t, &cb, NULL);
-		fprintf(stderr, "downloading: %s\n", mbt_torrent_name(t) ? mbt_torrent_name(t) : "(metadata pending)");
+		struct mbt_torrent_callbacks meta_cb = {.on_metadata = on_metadata};
+		mbt_torrent_set_callbacks(t, meta_dir ? &meta_cb : &cb, NULL);
+		fprintf(stderr, "%s: %s\n", meta_dir ? "fetching metadata" : "downloading",
+		        mbt_torrent_name(t) ? mbt_torrent_name(t) : "(metadata pending)");
 	}
 
 	rv = mbt_session_run(session);
@@ -364,5 +418,7 @@ main(int argc, char *argv[])
 		mbt_ev_step(cfg.ev, 100);
 	mbt_session_free(session);
 	mbt_ev_destroy(cfg.ev);
-	return rv < 0 ? 1 : 0;
+	if (meta_dfd >= 0)
+		close(meta_dfd);
+	return rv < 0 || (meta_dir && meta_failed) ? 1 : 0;
 }
