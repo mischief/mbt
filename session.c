@@ -3048,8 +3048,8 @@ mbt_session_torrent_next(struct mbt_session *s, struct mbt_torrent *after)
 static const char *mbt_fallback_trackers[] = {
 	"udp://tracker.opentrackr.org:1337/announce",
 	"udp://open.demonii.com:1337/announce",
-	"udp://tracker.openbittorrent.com:6969/announce",
-	"udp://exodus.desync.com:6969/announce",
+	"udp://open.stealth.si:80/announce",
+	"udp://explodie.org:6969/announce",
 	"udp://tracker.torrent.eu.org:451/announce",
 	NULL,
 };
