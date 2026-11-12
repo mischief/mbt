@@ -2174,6 +2174,7 @@ session_tracker_peer_cb(struct mbt_infohash *ih, const char *addr, uint16_t port
 static void session_reannounce_timer_cb(struct mbt_ev_timer *timer, void *v);
 
 #define ANNOUNCE_RETRY_MAX_USEC (300 * 1000000ULL)
+#define ANNOUNCE_LEFT_UNKNOWN 16384 /* left, with no metadata */
 
 /* No connected peer, and none to try. */
 static int
@@ -2545,6 +2546,10 @@ session_announce_now(struct mbt_session *s, struct session_torrent *st)
 		                 (uint64_t)s->timers.announce_retry * 1000000ULL,
 		                 ANNOUNCE_RETRY_MAX_USEC, 200, 25);
 
+	/* With no metadata, the size is not known. left 0 tells the tracker we
+	 * seed, and a tracker sends no seeds to a seed. */
+	if (t == NULL || !mbt_torrent_has_metadata(t))
+		left = ANNOUNCE_LEFT_UNKNOWN;
 	if (t && mbt_torrent_piece_count(t) > 0) {
 		uint64_t total = (uint64_t)mbt_torrent_piece_length(t) * mbt_torrent_piece_count(t);
 		uint64_t have = (uint64_t)mbt_torrent_piece_length(t) * mbt_torrent_have_count(t);

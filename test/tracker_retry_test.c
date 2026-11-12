@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: ISC
 /*
  * A failed announce retries with backoff, a good tracker sets the pace, and
- * the log names the tracker that failed.
+ * the log names the tracker that failed. A magnet announces as a leech.
  */
 #include <assert.h>
 #include <stdarg.h>
@@ -29,6 +29,7 @@ static char tmpdir[] = "/tmp/mbt_retry_XXXXXX";
 static const char *script[8];
 static int calls_a, calls_b, started_a;
 static const char *trackers[2];
+static char last_url[1024]; /* of tracker a */
 
 static int
 fake_http(struct mbt_http_request *req, mbt_http_done_fn done, void *done_arg, void *arg)
@@ -43,6 +44,7 @@ fake_http(struct mbt_http_request *req, mbt_http_done_fn done, void *done_arg, v
 		reply = script[i];
 		calls_a++;
 		started_a += strstr(req->url, "event=started") != NULL;
+		snprintf(last_url, sizeof(last_url), "%s", req->url);
 	} else {
 		calls_b++;
 	}
@@ -162,6 +164,35 @@ test_dead_tracker(void)
 	mbt_storage_memory_destroy(mem);
 }
 
+/* A magnet has no size yet: left=0 would make the tracker take us for a seed. */
+static void
+test_magnet_left(void)
+{
+	struct mbt_session *s;
+
+	memset(script, 0, sizeof(script));
+	script[0] = REPLY_900;
+	mem = mbt_storage_memory_new();
+	assert(mem);
+
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .http = fake_http,
+	    .default_storage = mbt_storage_memory_storage(mem)};
+
+	calls_a = 0;
+	last_url[0] = '\0';
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_dht(s);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_add_magnet(s, "magnet:?xt=urn:btih:"
+	    "0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2Fa.invalid%2Fannounce",
+	    NULL, NULL) == 0);
+	run(3, 1);
+	assert(calls_a == 1);
+	assert(strstr(last_url, "&left=") && !strstr(last_url, "&left=0&"));
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(mem);
+}
+
 static char logged[8192];
 
 static void
@@ -213,6 +244,7 @@ main(void)
 	test_later_failure();
 	test_dead_tracker();
 	test_log();
+	test_magnet_left();
 	mbt_ev_destroy(ev);
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", tmpdir);
 	assert(system(cmd) == 0);
