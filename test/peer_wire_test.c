@@ -28,6 +28,7 @@
 	fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
 	fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); exit(1); } } while (0)
 
+#define BT_INTERESTED 2
 #define BT_HAVE       4
 #define BT_REQUEST    6
 #define BT_PORT       9
@@ -46,6 +47,7 @@ struct rig {
 	int have_marker;        /* saw HAVE(MARKER_PIECE) */
 	int other_haves;        /* any HAVE that is not the marker */
 	int requests;
+	int interested;
 	int holepunches;
 	struct mbt_hp_msg hp;
 	int error;
@@ -60,6 +62,14 @@ on_active(struct mbt_peer *p, void *arg)
 	struct rig *r = arg;
 	(void)p;
 	r->active = 1;
+}
+
+static void
+on_interest(struct mbt_peer *p, int on, void *arg)
+{
+	struct rig *r = arg;
+	(void)p;
+	r->interested = on;
 }
 
 static void
@@ -183,15 +193,14 @@ read_exact(struct rig *r, uint8_t *buf, size_t len, const char *what)
 }
 
 /* Bring up a peer with extensions enabled on our side of the socketpair,
- * do the remote handshake, and run until the peer is ACTIVE. `ext_body`
- * is the bencoded extension handshake the remote sends (NULL: a minimal
- * one). */
+ * and send the remote handshake, which offers BEP 10. */
 static void
-rig_open(struct rig *r, const char *ext_body, size_t ext_len)
+rig_start(struct rig *r)
 {
 	struct mbt_peer_callbacks cb = {
 		.on_active = on_active,
 		.on_have = on_have,
+		.on_interest = on_interest,
 		.on_request = on_request,
 		.on_error = on_error,
 		.on_holepunch = on_holepunch,
@@ -218,7 +227,12 @@ rig_open(struct rig *r, const char *ext_body, size_t ext_len)
 	hs[20 + 5] = 0x10;                  /* extension protocol */
 	memset(hs + 48, 'R', 20);           /* remote peer id */
 	xwrite(r->fd, hs, 68);
+}
 
+/* Send the extension handshake `ext_body` (NULL: a minimal one). */
+static void
+send_ext_handshake(struct rig *r, const char *ext_body, size_t ext_len)
+{
 	if (!ext_body) {
 		ext_body = "d1:md6:ut_pexi1eee";
 		ext_len = strlen(ext_body);
@@ -229,7 +243,14 @@ rig_open(struct rig *r, const char *ext_body, size_t ext_len)
 	memcpy(m + 1, ext_body, ext_len);
 	send_msg(r->fd, BT_EXTENSION, m, 1 + ext_len);
 	free(m);
+}
 
+/* rig_start, the extension handshake, then run until the peer is ACTIVE. */
+static void
+rig_open(struct rig *r, const char *ext_body, size_t ext_len)
+{
+	rig_start(r);
+	send_ext_handshake(r, ext_body, ext_len);
 	run_until(r, &r->active);
 	CHECK(r->active, "peer did not go active");
 	CHECK(!r->error, "peer errored during handshake (%d)", r->err);
@@ -366,6 +387,31 @@ big_handshake(char *buf, size_t cap)
 	    sizeof(pad), (int)sizeof(pad), pad);
 	CHECK(n > 0 && (size_t)n < cap, "snprintf");
 	return (size_t)n;
+}
+
+/*
+ * BEP 10 does not put the extension handshake first. A message of one byte
+ * before it, such as interested, and a longer one, such as HAVE, are handled.
+ */
+static void
+test_message_before_ext_handshake(void)
+{
+	struct rig r;
+	uint8_t b[4];
+
+	printf("test_message_before_ext_handshake\n"); fflush(stdout);
+	rig_start(&r);
+	send_msg(r.fd, BT_INTERESTED, NULL, 0);
+	put32(b, 5);
+	send_msg(r.fd, BT_HAVE, b, 4);
+	send_ext_handshake(&r, NULL, 0);
+	expect_marker(&r, "message before ext handshake");
+	CHECK(r.active, "peer did not go active");
+	CHECK(r.interested, "interested before the ext handshake was lost");
+	CHECK(r.other_haves == 1, "HAVE before the ext handshake was lost");
+	CHECK(mbt_peer_ut_pex_id(r.peer) == 1, "ext handshake after a message: ut_pex %u",
+	    mbt_peer_ut_pex_id(r.peer));
+	rig_close(&r);
 }
 
 /* A large extension handshake as the first message. */
@@ -574,6 +620,7 @@ static const struct {
 	{ "port_trailing", test_port_trailing },
 	{ "unknown_message", test_unknown_message },
 	{ "unknown_extension", test_unknown_extension },
+	{ "message_before_ext_handshake", test_message_before_ext_handshake },
 	{ "big_ext_handshake_first", test_big_ext_handshake_first },
 	{ "big_ext_handshake_again", test_big_ext_handshake_again },
 	{ "bad_ext_handshake", test_bad_ext_handshake },

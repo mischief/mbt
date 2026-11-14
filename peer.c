@@ -448,14 +448,15 @@ peer_take_rest(struct mbt_peer *p, unsigned char **out, size_t *len)
 	return 0;
 }
 
+static int peer_rx_body(struct mbt_peer *p, uint8_t cmd);
+
 static int
 peer_rx_message(struct mbt_peer *p)
 {
 	uint8_t cmd;
 	ssize_t sz;
-	uint32_t length, piece, offset, req_len;
+	uint32_t length;
 	unsigned char lenbuf[4];
-	unsigned char buf[16];
 	int rv;
 
 	if (!p->msglen) {
@@ -489,6 +490,17 @@ peer_rx_message(struct mbt_peer *p)
 	rv = peer_take(p, &cmd, 1);
 	if (rv < 0)
 		return rv;
+	return peer_rx_body(p, cmd);
+}
+
+/* Handle a message whose command byte is read. */
+static int
+peer_rx_body(struct mbt_peer *p, uint8_t cmd)
+{
+	ssize_t sz;
+	uint32_t piece, offset, req_len;
+	unsigned char buf[16];
+	int rv;
 
 	/*
 	 * Each case reads its fixed fields with peer_take(), which fails with
@@ -814,41 +826,26 @@ peer_on_read(struct mbt_conn *c, void *v)
 				return;
 			}
 
-			if (length < 2) {
-				unsigned char skip[16];
-				if (length > 0)
-					mbt_conn_read(p->conn, skip, length);
-				p->state = MBT_PEER_ACTIVE;
-				mbt_conn_set_watermark(p->conn, 4);
-				if (p->cb.on_active)
-					p->cb.on_active(p, p->cb_arg);
-				break;
-			}
-
 			p->msglen = length;
 			mbt_conn_set_watermark(p->conn, length);
 			return; /* wait for full message */
 		}
 
-		/* Second pass: full message available (length >= 2) */
+		/*
+		 * Second pass: the whole message is here. BEP 10 does not put the
+		 * extension handshake first, so any other message makes the peer
+		 * active, then goes to the normal handler.
+		 */
 		if ((rv = peer_take(p, &cmd, 1)) < 0) { peer_error(p, rv); return; }
-		if (cmd != BT_EXTENSION) {
-			/* Non-extension message — skip and go active */
+		if (cmd == BT_EXTENSION) {
+			if ((rv = peer_take(p, &extcmd, 1)) < 0) { peer_error(p, rv); return; }
+			if (extcmd == 0 &&
+			    (rv = peer_recv_extension_handshake(p)) < 0) {
+				peer_error(p, rv);
+				return;
+			}
 			peer_skip(p);
-			p->state = MBT_PEER_ACTIVE;
-			mbt_conn_set_watermark(p->conn, 4);
-			if (p->cb.on_active)
-				p->cb.on_active(p, p->cb_arg);
-			break;
 		}
-
-		if ((rv = peer_take(p, &extcmd, 1)) < 0) { peer_error(p, rv); return; }
-		if (extcmd == 0 &&
-		    (rv = peer_recv_extension_handshake(p)) < 0) {
-			peer_error(p, rv);
-			return;
-		}
-		peer_skip(p);
 
 		p->state = MBT_PEER_ACTIVE;
 		mbt_log_debug(MBT_LOG_PEER, "%s:%hu: ACTIVE (metadata_size=%zu reqq=%d)",
@@ -856,6 +853,9 @@ peer_on_read(struct mbt_conn *c, void *v)
 		mbt_conn_set_watermark(p->conn, 4);
 		if (p->cb.on_active)
 			p->cb.on_active(p, p->cb_arg);
+		if (cmd != BT_EXTENSION && p->state == MBT_PEER_ACTIVE &&
+		    (rv = peer_rx_body(p, cmd)) < 0)
+			peer_error(p, rv);
 		break;
 	}
 
