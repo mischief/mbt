@@ -52,6 +52,7 @@ struct mbt_peer {
 	struct mbt_ev_timer *defer;
 
 	struct mbt_infohash *ih;
+	struct mbt_infohash *ih_alt;  /* BEP 52 hybrid: the other swarm hash, or NULL */
 	uint8_t our_id[20];
 	uint8_t their_id[20];
 	uint8_t ext[8];
@@ -184,6 +185,9 @@ peer_send_handshake(struct mbt_peer *p)
 	ext[5] |= RESERVED_EXTENSION;
 	/* BEP 6 Fast Extension */
 	ext[7] |= RESERVED_FAST;
+	/* BEP 52: a hybrid torrent; the peer can answer with the v2 hash */
+	if (p->ih_alt)
+		ext[7] |= RESERVED_V2;
 
 	struct mbt_packer pk;
 	mbt_pack_init(&pk, buf, sizeof(buf));
@@ -230,8 +234,16 @@ peer_recv_handshake(struct mbt_peer *p)
 
 	mbt_unpack_mem(&pk, hash, 20);
 
-	if (memcmp(hash, p->ih->hash_sha1, 20) != 0)
-		return -ENOMSG;
+	/* A hybrid peer can answer with the other swarm hash: use it from now on. */
+	if (memcmp(hash, p->ih->hash_sha1, 20) != 0) {
+		struct mbt_infohash *t;
+
+		if (!p->ih_alt || memcmp(hash, p->ih_alt->hash_sha1, 20) != 0)
+			return -ENOMSG;
+		t = p->ih;
+		p->ih = p->ih_alt;
+		p->ih_alt = t;
+	}
 
 	mbt_unpack_mem(&pk, p->their_id, 20);
 	size_t used;
@@ -932,6 +944,16 @@ mbt_peer_new(struct mbt_peer **out, struct mbt_ev *ev, struct mbt_conn *conn,
              uint32_t piece_count, enum mbt_peer_source source,
              struct mbt_peer_callbacks *cb, void *arg)
 {
+	return peer_new_alt(out, ev, conn, ih, NULL, peer_id, piece_count, source, cb, arg);
+}
+
+/* With alt, a BEP 52 hybrid: the handshake offers v2, and either hash can come back. */
+int
+peer_new_alt(struct mbt_peer **out, struct mbt_ev *ev, struct mbt_conn *conn,
+             struct mbt_infohash *ih, struct mbt_infohash *alt, const uint8_t peer_id[20],
+             uint32_t piece_count, enum mbt_peer_source source,
+             struct mbt_peer_callbacks *cb, void *arg)
+{
 	struct mbt_peer *p;
 	int rv;
 
@@ -942,6 +964,7 @@ mbt_peer_new(struct mbt_peer **out, struct mbt_ev *ev, struct mbt_conn *conn,
 	p->ev = ev;
 	p->conn = conn;
 	p->ih = mbt_infohash_ref(ih);
+	p->ih_alt = alt ? mbt_infohash_ref(alt) : NULL;
 	memcpy(p->our_id, peer_id, 20);
 	p->cb = *cb;
 	p->cb_arg = arg;
@@ -1121,6 +1144,7 @@ mbt_peer_free(struct mbt_peer *p)
 		mbt_conn_free(p->conn);
 
 	mbt_infohash_unref(p->ih);
+	mbt_infohash_unrefp(&p->ih_alt);
 	mbt_bitmap_unref(p->bitfield);
 	free(p);
 }

@@ -19,6 +19,7 @@
 
 #include "mbt/be.h"
 #include "mbt/event.h"
+#include "mbt/hex.h"
 #include "mbt/infohash.h"
 #include "mbt/session.h"
 #include "mbt/storage.h"
@@ -140,6 +141,110 @@ handshake_fd(uint16_t port, const uint8_t hash[20], uint8_t got[20], int keep)
 	return keep ? fd : 1;
 }
 
+/* A listening socket for a fake peer. */
+static int
+fake_listen(uint16_t *port)
+{
+	struct sockaddr_in sa = {.sin_family = AF_INET};
+	socklen_t len = sizeof(sa);
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert(fd >= 0);
+	assert(bind(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+	assert(listen(fd, 4) == 0);
+	assert(getsockname(fd, (struct sockaddr *)&sa, &len) == 0);
+	*port = ntohs(sa.sin_port);
+	return fd;
+}
+
+/* Accept the leecher's dial and read its handshake. */
+static int
+fake_accept(int ls, uint8_t hs[68])
+{
+	size_t n = 0;
+	int fd = -1;
+
+	for (int i = 0; i < WAIT_STEPS && fd < 0; i++) {
+		fd = accept4(ls, NULL, NULL, SOCK_NONBLOCK);
+		if (fd < 0)
+			mbt_ev_step(ev, 10);
+	}
+	assert(fd >= 0);
+	for (int i = 0; i < WAIT_STEPS && n < 68; i++) {
+		ssize_t r = recv(fd, hs + n, 68 - n, 0);
+
+		if (r > 0)
+			n += (size_t)r;
+		else
+			mbt_ev_step(ev, 10);
+	}
+	assert(n == 68);
+	return fd;
+}
+
+/*
+ * Dials for a hybrid: a peer from the v2 swarm gets the v2 hash, and the
+ * handshake offers v2. A peer dialed with v1 can answer with v2.
+ */
+static void
+test_dial(const unsigned char *enc, size_t enc_len)
+{
+	struct mbt_storage_memory *m = mbt_storage_memory_new();
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1,
+	    .encryption = MBT_ENCRYPTION_DISABLE, .default_storage = mbt_storage_memory_storage(m)};
+	struct mbt_infohash *swarm;
+	struct mbt_peer_stats ps;
+	struct mbt_session *s;
+	struct mbt_torrent *t;
+	uint8_t hs[68], reply[68] = {19};
+	char hex[41];
+	uint16_t port;
+	int ls, fd;
+
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_session_disable_lsd(s);
+	assert(mbt_session_add_torrent_buf(s, enc, enc_len, NULL, &t) == 0);
+	test_wait_verified(ev, t);
+	mbt_hex_encode(v2, 20, hex, sizeof(hex));
+	assert(mbt_infohash_new(&swarm, MBT_INFOHASH_SHA1, hex) == 0);
+
+	ls = fake_listen(&port);
+	assert(mbt_session_add_peer(s, swarm, "127.0.0.1", port, MBT_SOURCE_MANUAL, 0) == 0);
+	fd = fake_accept(ls, hs);
+	assert(memcmp(hs + 28, v2, 20) == 0);
+	assert(hs[27] & 0x10);
+	close(fd);
+	close(ls);
+	for (int i = 0; i < WAIT_STEPS && mbt_torrent_peer_count(t) > 0; i++)
+		mbt_ev_step(ev, 10);
+	assert(mbt_torrent_peer_count(t) == 0);
+
+	/* Dialed with v1, the fake peer answers with the v2 hash: the upgrade. */
+	ls = fake_listen(&port);
+	assert(mbt_session_add_peer(s, mbt_torrent_infohash(t), "127.0.0.1", port,
+	                            MBT_SOURCE_MANUAL, 0) == 0);
+	fd = fake_accept(ls, hs);
+	assert(memcmp(hs + 28, v1, 20) == 0);
+	assert(hs[27] & 0x10);
+	memcpy(reply + 1, "BitTorrent protocol", 19);
+	memcpy(reply + 28, v2, 20);
+	memcpy(reply + 48, "-XX0000-upgradepeer0", 20);
+	assert(send(fd, reply, sizeof(reply), 0) == (ssize_t)sizeof(reply));
+	for (int i = 0; i < WAIT_STEPS && mbt_torrent_peer_count(t) < 1; i++)
+		mbt_ev_step(ev, 10);
+	for (int i = 0; i < 50; i++)
+		mbt_ev_step(ev, 10);
+	assert(mbt_torrent_peer_count(t) == 1);
+	assert(mbt_torrent_peer_stats(t, 0, &ps) == 0 && ps.v2);
+	close(fd);
+	close(ls);
+
+	mbt_infohash_unref(swarm);
+	mbt_session_free(s);
+	mbt_storage_memory_destroy(m);
+}
+
 int
 main(void)
 {
@@ -215,6 +320,8 @@ main(void)
 
 	mbt_session_free(s);
 	mbt_tracker_server_free(ts);
+	/* With the seed and the tracker gone, the only peers are the fake ones. */
+	test_dial(enc, enc_len);
 	mbt_ev_destroy(ev);
 	free(enc);
 	snprintf(path, sizeof(path), "rm -rf %s", tmpdir);

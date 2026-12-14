@@ -37,6 +37,7 @@ struct mbt_peer_entry {
 	uint8_t flags;           /* PEX added.f wire flags: 0x04 = supports uTP */
 	uint8_t utp_cap;         /* enum mbt_utp_cap — learned transport capability */
 	uint8_t mse_no;          /* an MSE handshake failed; dial in plaintext */
+	uint8_t v2;              /* found in the BEP 52 v2 swarm: dial with that hash */
 	int failures;            /* consecutive failure count */
 	uint64_t last_seen;      /* last time reported by tracker/DHT/PEX (usec) */
 	uint64_t last_attempt;   /* last time we tried connecting (usec) */

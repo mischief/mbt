@@ -96,6 +96,10 @@ struct layer_fetch {
 
 #define LAYER_CHUNK_MAX 512        /* BEP 52: a request should ask for no more */
 
+struct recheck_range {
+	uint32_t next, end;
+};
+
 struct piece_entry {
 	uint16_t avail;
 	uint8_t in_bucket;
@@ -143,6 +147,10 @@ struct mbt_torrent {
 	struct layer_fetch **fetch;    /* [file_count]: a layer that peers send, or NULL */
 	int fetch_left;                /* layers still to fetch */
 	struct mbt_bitmap *parked;     /* pieces held off the picker until their layer comes */
+	struct recheck_range *recheck; /* pieces to read again once their layer comes */
+	int recheck_n, recheck_cap;
+	struct mbt_ev_timer *recheck_timer;
+	uint8_t *recheck_buf;
 	struct mbt_session *session; /* owning session (NULL if standalone) */
 	uint8_t peer_id[20];
 
@@ -643,6 +651,7 @@ bucket_piece_complete(struct mbt_torrent *t, uint32_t piece)
 }
 
 static void verify_tick(struct mbt_ev_timer *timer, void *arg);
+static int piece_announce(struct mbt_torrent *t, uint32_t piece);
 static int seed_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len);
 static void torrent_drive_all_peers(struct mbt_torrent *t);
 
@@ -701,6 +710,15 @@ layers_fetch_free(struct mbt_torrent *t)
 	t->fetch = NULL;
 	t->fetch_left = 0;
 	mbt_bitmap_unrefp(&t->parked);
+	t->parked = NULL;
+	if (t->recheck_timer)
+		mbt_ev_timer_free(t->recheck_timer);
+	t->recheck_timer = NULL;
+	free(t->recheck);
+	free(t->recheck_buf);
+	t->recheck = NULL;
+	t->recheck_buf = NULL;
+	t->recheck_n = t->recheck_cap = 0;
 }
 
 /* A v2-only torrent from a magnet: ask peers for each layer it lacks. */
@@ -870,6 +888,72 @@ reject:
 	mbt_peer_send_hash_reject(p, req);
 }
 
+/*
+ * Read the queued pieces in 10 ms slices. A piece that matches its hash is
+ * had; any other goes back to the picker.
+ */
+static void
+recheck_tick(struct mbt_ev_timer *timer, void *arg)
+{
+	struct mbt_torrent *t = arg;
+	struct timespec t0, now;
+
+	(void)timer;
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	while (t->recheck_n > 0) {
+		struct recheck_range *r = &t->recheck[0];
+		uint32_t p = r->next++;
+		size_t plen = piece_length_for(t, p);
+		uint8_t digest[20];
+
+		if (r->next >= r->end)
+			memmove(t->recheck, t->recheck + 1, --t->recheck_n * sizeof(*t->recheck));
+		if (mbt_bitmap_isset(t->have, p) > 0 || piece_info_find(t, p))
+			continue;
+		if (t->storage->ops->read_piece(t->storage_h, p, t->recheck_buf, plen) >= 0 &&
+		    piece_hash_ok(t, p, t->recheck_buf, plen, digest)) {
+			mbt_bitmap_set(t->have, p);
+			t->have_count++;
+			bucket_piece_complete(t, p);
+			if (piece_announce(t, p))
+				return;
+		} else {
+			bucket_reinsert(t, p);
+		}
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if ((now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000 >= 10)
+			break;
+	}
+	if (t->recheck_n > 0)
+		mbt_ev_timer_mod(t->recheck_timer, 1000);
+	else
+		torrent_drive_all_peers(t);
+}
+
+/* Queue pieces [first, end) for recheck_tick. Returns <0 if it cannot. */
+static int
+recheck_add(struct mbt_torrent *t, uint32_t first, uint32_t end)
+{
+	if (!t->storage_h || !t->storage->ops->read_piece)
+		return -ENOTSUP;
+	if (!t->recheck_buf && (t->recheck_buf = malloc(t->piece_length)) == NULL)
+		return -ENOMEM;
+	if (t->recheck_n == t->recheck_cap) {
+		int cap = t->recheck_cap ? t->recheck_cap * 2 : 4;
+		struct recheck_range *nr = realloc(t->recheck, (size_t)cap * sizeof(*nr));
+
+		if (!nr)
+			return -ENOMEM;
+		t->recheck = nr;
+		t->recheck_cap = cap;
+	}
+	t->recheck[t->recheck_n++] = (struct recheck_range){first, end};
+	if (!t->recheck_timer)
+		return mbt_ev_timer_new(t->ev, &t->recheck_timer, 0, recheck_tick, t);
+	mbt_ev_timer_mod(t->recheck_timer, 0);
+	return 0;
+}
+
 static void
 layers_done(struct mbt_torrent *t, int i)
 {
@@ -880,9 +964,12 @@ layers_done(struct mbt_torrent *t, int i)
 	lf->peer = NULL;
 	t->fetch_left--;
 	mbt_log_info(MBT_LOG_TORRENT, "piece layer of %s: %u hashes", t->files[i].path, lf->count);
-	for (uint32_t j = 0; j < lf->count; j++)
-		if (t->parked && mbt_bitmap_isset(t->parked, first + j) > 0)
-			bucket_reinsert(t, (uint32_t)(first + j));
+	/* The data can be on disk already: read it again before asking peers. */
+	if (recheck_add(t, (uint32_t)first, (uint32_t)(first + lf->count)) < 0) {
+		for (uint32_t j = 0; j < lf->count; j++)
+			if (t->parked && mbt_bitmap_isset(t->parked, first + j) > 0)
+				bucket_reinsert(t, (uint32_t)(first + j));
+	}
 	torrent_webseed_drive(t);
 }
 
@@ -3406,6 +3493,15 @@ fail:
 int
 mbt_torrent_add_peer(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer_source source)
 {
+	return torrent_add_peer_ih(t, conn, source, t->ih);
+}
+
+/* A peer we dial with ih: the v1 hash, or the v2 swarm hash of a hybrid. */
+int
+torrent_add_peer_ih(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer_source source,
+                    struct mbt_infohash *ih)
+{
+	struct mbt_infohash *v2 = torrent_swarm_v2(t);
 	struct torrent_peer *tp;
 	struct mbt_peer *peer;
 	int rv;
@@ -3416,7 +3512,7 @@ mbt_torrent_add_peer(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer
 	TAILQ_INIT(&tp->pending_sends);
 	tp->am_choking = 1; /* BEP 3: connections start choked */
 
-	rv = mbt_peer_new(&peer, t->ev, conn, t->ih, t->peer_id,
+	rv = peer_new_alt(&peer, t->ev, conn, ih, v2 ? (ih == v2 ? t->ih : v2) : NULL, t->peer_id,
 	                  t->piece_count, source, &torrent_peer_cbs, t);
 	if (rv < 0) {
 		free(tp);

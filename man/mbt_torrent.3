@@ -201,7 +201,10 @@ It comes from the metadata, or from a magnet with
 A hybrid torrent is in two swarms.
 The session announces the first 20 bytes of the v2 hash to trackers
 and the DHT too, and it takes incoming peers that ask for either hash.
-It connects to peers with the v1 hash.
+It dials a peer found in the v2 swarm with the v2 hash, and others with
+the v1 hash.
+Its handshake sets bit 0x10 of the last reserved byte, and it takes an
+answer with either hash, as BEP 52 says for a hybrid.
 A hybrid torrent checks each piece against its v1 hash and its v2 hash.
 A file of one piece or less has its v2 hash in the metadata.
 For a larger file the v2 hashes come from the
@@ -218,6 +221,8 @@ piece layer.
 When a v2-only torrent lacks a layer, as from a magnet, it asks peers
 for it with BEP 52 hash requests and checks it against the file root.
 It asks for no piece of that file until the layer comes.
+When the layer comes, it reads the file's missing pieces from storage
+again, and asks peers only for those that do not match.
 The torrent answers hash requests for the piece layers it has.
 .Fn mbt_torrent_bytes_downloaded
 returns the total number of bytes received from peers since the torrent was added.

@@ -103,7 +103,7 @@ Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`
 | 48 | Tracker Scrape | ✅ Server |
 | 50 | Publish/Subscribe | ❌ Draft only: no client has it. Poll with a seq |
 | 51 | DHT Infohash Indexing | ✅ Server side |
-| 52 | BitTorrent v2 | ✅ Hybrid and v2-only; outgoing hybrid connects use v1 |
+| 52 | BitTorrent v2 | ✅ Hybrid and v2-only, hash requests, v2 magnets, hybrid upgrade |
 | 55 | Holepunch | ✅ Complete |
 
 MSE/PE stream encryption has no BEP. mbt implements it: see `mbt_mse(3)`.

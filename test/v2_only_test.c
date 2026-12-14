@@ -235,6 +235,33 @@ main(void)
 		mbt_session_free(leech);
 		mbt_session_free(seed);
 		mbt_storage_memory_destroy(lm);
+
+		/*
+		 * The data is there, but not the layers: once a peer sends the
+		 * layers, the pieces are read again, not fetched.
+		 */
+		lm = mbt_storage_memory_new();
+		assert(mbt_storage_memory_put_file(lm, 0, big, BIG_LEN) == 0);
+		assert(mbt_storage_memory_put_file(lm, SMALL_OFF, small, SMALL_LEN) == 0);
+		seed = new_session(sm);
+		leech = new_session(lm);
+		assert(mbt_session_add_torrent_buf(seed, full, full_len, NULL, &st) == 0);
+		test_wait_verified(ev, st);
+		assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, &lt) == 0);
+		test_wait_verified(ev, lt);
+		assert(mbt_torrent_have_count(lt) == 1);
+		assert(mbt_session_add_peer(leech, mbt_torrent_infohash(lt), "127.0.0.1",
+		                            mbt_session_listen_port(seed), MBT_SOURCE_MANUAL, 0) == 0);
+		for (int i = 0; i < WAIT_STEPS && !mbt_torrent_complete(lt); i++)
+			mbt_ev_step(ev, 10);
+		printf("v2_only: recheck: have %u of %u, downloaded %llu\n",
+		       mbt_torrent_have_count(lt), PIECES,
+		       (unsigned long long)mbt_torrent_bytes_downloaded(lt));
+		assert(mbt_torrent_complete(lt));
+		assert(mbt_torrent_bytes_downloaded(lt) == 0);
+		mbt_session_free(leech);
+		mbt_session_free(seed);
+		mbt_storage_memory_destroy(lm);
 		free(full);
 	}
 	mbt_storage_memory_destroy(sm);

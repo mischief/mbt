@@ -8,6 +8,7 @@
 #include "mbt/webseed.h"
 #include "mbt/utp.h"   /* mbt_utp_accept_cb, struct mbt_utp_ctx */
 #include "mbt/dht.h"   /* struct mbt_dht */
+#include "mbt/peer_source.h"
 
 /* Internal mux-sharing constructors: let uTP and DHT share one UDP socket
  * (the session creates one mbt_udp_mux and passes it to both). The public
@@ -53,6 +54,7 @@ void mbt_dht_input(struct mbt_dht *d, const void *buf, size_t len,
 /* Handshake reserved byte flags */
 #define RESERVED_DHT       0x01  /* ext[7] bit 0 */
 #define RESERVED_FAST      0x04  /* ext[7] bit 2 */
+#define RESERVED_V2        0x10  /* ext[7] bit 4: BEP 52 hybrid upgrade */
 #define RESERVED_EXTENSION 0x10  /* ext[5] bit 4 */
 
 /* Internal interfaces shared between session.c and torrent.c */
@@ -103,6 +105,15 @@ int torrent_set_piece_layers(struct mbt_torrent *t, const void *buf, size_t len)
 /* A v2-only torrent: ask peers for the piece layers it lacks. */
 int torrent_fetch_layers(struct mbt_torrent *t);
 struct mbt_conn;
+int torrent_add_peer_ih(struct mbt_torrent *t, struct mbt_conn *conn,
+                        enum mbt_peer_source source, struct mbt_infohash *ih);
+struct mbt_peer;
+struct mbt_peer_callbacks;
+/* mbt_peer_new for a BEP 52 hybrid: alt is the other swarm hash, which the peer can answer with. */
+int peer_new_alt(struct mbt_peer **out, struct mbt_ev *ev, struct mbt_conn *conn,
+                 struct mbt_infohash *ih, struct mbt_infohash *alt, const uint8_t peer_id[20],
+                 uint32_t piece_count, enum mbt_peer_source source,
+                 struct mbt_peer_callbacks *cb, void *arg);
 int torrent_add_peer_incoming_ih(struct mbt_torrent *t, struct mbt_conn *conn,
                                  const uint8_t ext[8], const uint8_t their_id[20],
                                  struct mbt_infohash *ih);

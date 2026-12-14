@@ -588,6 +588,29 @@ static void session_generate_peer_id(uint8_t *id);
 static void pending_accept_mse(struct mbt_session *s, struct mbt_conn *conn,
                                const void *seed, size_t len);
 
+/* The hash to dial a peer with: the v2 swarm hash for a peer found in that swarm. */
+static struct mbt_infohash *
+session_dial_ih(struct mbt_torrent *t, const char *addr, uint16_t port)
+{
+	struct mbt_peer_entry *pe = mbt_peerdb_find(mbt_torrent_peerdb(t), addr, port);
+	struct mbt_infohash *v2 = torrent_swarm_v2(t);
+
+	return pe && pe->v2 && v2 ? v2 : mbt_torrent_infohash(t);
+}
+
+/* Note a peer from a tracker or DHT reply for ih in the peerdb. */
+static void
+session_note_peer(struct session_torrent *st, struct mbt_infohash *ih, const char *addr,
+                  uint16_t port, enum mbt_peer_source source)
+{
+	struct mbt_peer_entry *pe = mbt_peerdb_insert(mbt_torrent_peerdb(st->torrent), addr, port,
+	                                              source);
+	struct mbt_infohash *v2 = torrent_swarm_v2(st->torrent);
+
+	if (pe && v2 && mbt_infohash_cmp(ih, v2) == 0)
+		pe->v2 = 1;
+}
+
 /* Wrap a new outgoing conn in MSE if the policy calls for it. */
 static int
 session_wrap_dial(struct mbt_session *s, struct mbt_torrent *t, const char *addr,
@@ -605,7 +628,8 @@ session_wrap_dial(struct mbt_session *s, struct mbt_torrent *t, const char *addr
 			return 0;
 		provide |= MBT_MSE_PLAINTEXT;
 	}
-	rv = mbt_mse_client(s->ev, *conn, mbt_torrent_infohash(t)->hash_sha1, provide, &wrapped);
+	rv = mbt_mse_client(s->ev, *conn, session_dial_ih(t, addr, port)->hash_sha1, provide,
+	                    &wrapped);
 	if (rv < 0)
 		return rv;
 	*conn = wrapped;
@@ -699,7 +723,8 @@ pending_connect_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	}
 
 	/* Hand to torrent — torrent takes ownership of conn */
-	rv = mbt_torrent_add_peer(pc->torrent, conn, pc->source);
+	rv = torrent_add_peer_ih(pc->torrent, conn, pc->source,
+	                         session_dial_ih(pc->torrent, pc->addr, pc->port));
 	if (rv < 0) {
 		mbt_conn_free(conn);
 		pc->fd = -1;
@@ -795,11 +820,12 @@ pending_utp_connect_event(struct mbt_conn *c, int err, void *v)
 	struct mbt_conn *conn = pc->conn;
 	struct mbt_torrent *torrent = pc->torrent;
 	enum mbt_peer_source source = pc->source;
+	struct mbt_infohash *dial_ih = session_dial_ih(torrent, pc->addr, pc->port);
 	int rv = session_wrap_dial(s, torrent, pc->addr, pc->port, &conn);
 
 	free(pc); /* conn ownership passes to torrent */
 	if (rv == 0)
-		rv = mbt_torrent_add_peer(torrent, conn, source);
+		rv = torrent_add_peer_ih(torrent, conn, source, dial_ih);
 	if (rv < 0)
 		mbt_conn_free(conn);
 }
@@ -1787,9 +1813,8 @@ dht_peers_cb(const char *addr, uint16_t port, void *arg)
 {
 	struct dht_lookup_ctx *ctx = arg;
 	struct session_torrent *st = session_find(ctx->session, ctx->ih);
-	if (st) {
-		mbt_peerdb_insert(mbt_torrent_peerdb(st->torrent), addr, port, MBT_SOURCE_DHT);
-	}
+	if (st)
+		session_note_peer(st, ctx->ih, addr, port, MBT_SOURCE_DHT);
 }
 
 static void
@@ -2190,7 +2215,7 @@ session_tracker_peer_cb(struct mbt_infohash *ih, const char *addr, uint16_t port
 	if (!st) return;
 
 	/* Insert into peerdb (deduplicates automatically) */
-	mbt_peerdb_insert(mbt_torrent_peerdb(st->torrent), addr, port, MBT_SOURCE_TRACKER);
+	session_note_peer(st, ih, addr, port, MBT_SOURCE_TRACKER);
 
 	/* If below cap, connect immediately */
 	if (mbt_torrent_peer_count(st->torrent) < s->max_peers)
@@ -3534,6 +3559,11 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 		if (!st)
 			return -ENOMEM;
 	}
+
+	/* A peer named under the v2 swarm hash gets that hash when dialed. */
+	struct mbt_infohash *v2 = torrent_swarm_v2(st->torrent);
+	if (v2 && mbt_infohash_cmp(ih, v2) == 0)
+		session_note_peer(st, ih, addr, port, source);
 
 	/* Check peer limit (active + pending connects) */
 	int pending = 0;
