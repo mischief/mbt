@@ -1,7 +1,8 @@
 #!/bin/sh
 # usage: mbt_get_test.sh mbt-get mbt-torrent
 # mbt-get: -F adds no public trackers, a short fetch shows its real rate, and
-# -m fetches only the metadata.
+# -m fetches only the metadata. mbt-torrent create -H makes the golden torrent
+# of the pirateface packing standard.
 set -u
 GET=$1
 TORRENT=$2
@@ -12,6 +13,17 @@ fail() {
 	echo "mbt_get: $1" >&2
 	exit 1
 }
+
+mkdir -p "$DIR/golden/a"
+head -c 16385 /dev/zero | tr '\0' x > "$DIR/golden/a/b"
+printf hello > "$DIR/golden/a.txt"
+"$TORRENT" create -H -o "$DIR/golden.torrent" "$DIR/golden" >/dev/null 2>&1 || fail "create -H"
+MAG=$("$TORRENT" magnet "$DIR/golden.torrent" | tr A-F a-f)
+case $MAG in
+"magnet:?xt=urn:btih:d43217e5af66216a8e48ce8c10d05fd9d2aa1909&xt=urn:btmh:1220d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98&dn=golden") ;;
+*) fail "create -H: $MAG" ;;
+esac
+"$TORRENT" create -H -p 64 "$DIR/golden" >/dev/null 2>&1 && fail "create -H took -p"
 
 echo data > "$DIR/file"
 "$TORRENT" create -o "$DIR/file.torrent" "$DIR/file" >/dev/null 2>&1 || fail "create"

@@ -14,6 +14,8 @@ Downloads, seeds, and tracks torrents. Pluggable event loop (sd-event, libevent 
 - Fast Extension (BEP 6), private torrents (BEP 27)
 - uTP (BEP 29), holepunch (BEP 55), MSE/PE encryption with a policy
 - Web seeds (BEP 19), BEP 44 DHT items, Lua bindings
+- BitTorrent v2 (BEP 52): hybrid and v2-only torrents, v2 magnets, hybrid
+  creation by the pirateface packing standard
 - Storage on a passed descriptor, for a sandboxed process
 - Choking algorithm (BEP 3 tit-for-tat, optimistic unchoke)
 - Rate limiting (token bucket, per-session and per-torrent)
@@ -67,7 +69,7 @@ Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`
 |------|-------------|
 | `mbt-get` | Download by .torrent or magnet URI (-r rate limit, -e encryption, -w web seed, -m metadata only) |
 | `mbt-tui` | ncurses client (torrent list, peers, piece map, log) |
-| `mbt-torrent` | Create, inspect, convert .torrent files (-w web seed) |
+| `mbt-torrent` | Create, inspect, convert .torrent files (-w web seed, -H hybrid v2) |
 | `mbt-dht` | Standalone DHT peer lookup |
 | `mbt-dhtd` | Persistent DHT node |
 | `mbt-dht-check` | Peer and announce counts from one DHT node, for a list of infohashes |
@@ -90,17 +92,18 @@ Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`
 | 12 | Multi-tracker | ✅ Complete |
 | 14 | LSD | ✅ Complete |
 | 15 | UDP Tracker | ✅ Client + server |
-| 19 | HTTP Seeding | ✅ Single-file torrents |
+| 19 | HTTP Seeding | ✅ Single-file and multi-file torrents |
 | 23 | Compact Peer Lists | ✅ Complete |
 | 27 | Private Torrents | ✅ Complete |
 | 29 | µTP | ✅ Complete |
 | 32 | DHT IPv6 | ✅ Complete |
 | 44 | DHT Items | ✅ Store, search, publish; ed25519 |
 | 46 | Updatable Torrents | ✅ Mutable item search and publish; a search above a seq polls |
-| 47 | Padding Files | ✅ Storage |
+| 47 | Padding Files | ✅ Storage, requests, web seeds |
 | 48 | Tracker Scrape | ✅ Server |
 | 50 | Publish/Subscribe | ❌ Draft only: no client has it. Poll with a seq |
 | 51 | DHT Infohash Indexing | ✅ Server side |
+| 52 | BitTorrent v2 | ✅ Hybrid and v2-only; outgoing hybrid connects use v1 |
 | 55 | Holepunch | ✅ Complete |
 
 MSE/PE stream encryption has no BEP. mbt implements it: see `mbt_mse(3)`.

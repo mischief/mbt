@@ -25,6 +25,12 @@ MBT_API void mbt_metainfo_free(struct mbt_metainfo *mi);
 
 /* Set content from file or directory. Reads files, computes piece hashes. */
 MBT_API int mbt_metainfo_set_content(struct mbt_metainfo *mi, const char *path, uint32_t piece_length);
+/*
+ * Make a BEP 52 hybrid torrent of a folder or a file by the pirateface
+ * packing standard. The info dict, and so both infohashes, depend only on
+ * the content. The private flag is cleared: the standard has no such key.
+ */
+MBT_API int mbt_metainfo_set_content_hybrid(struct mbt_metainfo *mi, const char *path);
 
 /* Add a tracker URL */
 MBT_API int mbt_metainfo_add_tracker(struct mbt_metainfo *mi, const char *url);

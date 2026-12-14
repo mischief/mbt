@@ -24,6 +24,7 @@
 #include "mbt/useful.h"
 #include "mbt/torrent.h"
 #include "info.h"
+#include "hybrid.h"
 #include "banned.h"
 
 #define MAX_TRACKERS 16
@@ -326,6 +327,66 @@ collect_files(const char *base, const char *rel, struct mbt_metainfo *mi)
 		}
 		closedir(d);
 	}
+	return 0;
+}
+
+#define SWAP(a, b) do { __typeof__(a) tmp_ = (a); (a) = (b); (b) = tmp_; } while (0)
+
+/*
+ * Build a hybrid torrent, then parse it like any .torrent file, so the same
+ * checks apply. Trackers, web seeds, nodes and the comment stay.
+ */
+int
+mbt_metainfo_set_content_hybrid(struct mbt_metainfo *mi, const char *path)
+{
+	static const char pl[] = "12:piece layers";
+	struct hybrid_out h;
+	struct mbt_metainfo *n;
+	unsigned char *t;
+	size_t len;
+	int rv;
+
+	ASSERT_RETURN(mi && path, -EINVAL);
+	if ((rv = hybrid_build(path, &h)) < 0)
+		return rv;
+	len = 7 + h.info_len + (h.layers ? sizeof(pl) - 1 + h.layers_len : 0) + 1;
+	if ((t = malloc(len)) == NULL) {
+		free(h.info);
+		free(h.layers);
+		return -ENOMEM;
+	}
+	memcpy(t, "d4:info", 7);
+	memcpy(t + 7, h.info, h.info_len);
+	if (h.layers) {
+		memcpy(t + 7 + h.info_len, pl, sizeof(pl) - 1);
+		memcpy(t + 7 + h.info_len + sizeof(pl) - 1, h.layers, h.layers_len);
+	}
+	t[len - 1] = 'e';
+	free(h.info);
+	free(h.layers);
+	rv = mbt_metainfo_parse(&n, t, len);
+	free(t);
+	if (rv < 0)
+		return rv;
+	SWAP(mi->name, n->name);
+	SWAP(mi->pieces, n->pieces);
+	SWAP(mi->files, n->files);
+	SWAP(mi->file_count, n->file_count);
+	SWAP(mi->raw_info, n->raw_info);
+	SWAP(mi->raw_info_len, n->raw_info_len);
+	SWAP(mi->ih, n->ih);
+	SWAP(mi->ih_v2, n->ih_v2);
+	SWAP(mi->piece_layers, n->piece_layers);
+	SWAP(mi->piece_layers_len, n->piece_layers_len);
+	mi->piece_length = n->piece_length;
+	mi->piece_count = n->piece_count;
+	mi->total_length = n->total_length;
+	mi->is_private = 0;
+	mi->meta_version = n->meta_version;
+	mi->v2_only = n->v2_only;
+	memcpy(mi->infohash_hex, n->infohash_hex, sizeof(mi->infohash_hex));
+	memcpy(mi->infohash_v2_hex, n->infohash_v2_hex, sizeof(mi->infohash_v2_hex));
+	mbt_metainfo_free(n);
 	return 0;
 }
 

@@ -3,7 +3,7 @@
  * mbt-torrent: create, inspect, and convert .torrent files
  *
  * Usage:
- *   mbt-torrent create [-p piece_kib] [-t tracker] [-o output] <file|dir>
+ *   mbt-torrent create [-H] [-p piece_kib] [-t tracker] [-o output] <file|dir>
  *   mbt-torrent show <file.torrent>
  *   mbt-torrent magnet <file.torrent>
  */
@@ -118,21 +118,22 @@ cmd_create(int argc, char **argv)
 	int piece_kib = 256;
 	const char *webseeds[16];
 	int nwebseeds = 0;
-	int ch;
+	int ch, hybrid = 0, set_plen = 0;
 
 	optind = 1;
-	while ((ch = getopt(argc, argv, "o:t:p:w:")) != -1) {
+	while ((ch = getopt(argc, argv, "Ho:t:p:w:")) != -1) {
 		switch (ch) {
+		case 'H': hybrid = 1; break;
 		case 'o': output = optarg; break;
 		case 't': tracker = optarg; break;
-		case 'p': piece_kib = mbt_arg_int(optarg, 1, 1 << 20); break;
+		case 'p': piece_kib = mbt_arg_int(optarg, 1, 1 << 20); set_plen = 1; break;
 		case 'w':
 			if (nwebseeds == 16)
 				errx(1, "too many web seeds");
 			webseeds[nwebseeds++] = optarg;
 			break;
 		default:
-			fprintf(stderr, "create: [-o out.torrent] [-t tracker] [-p piece_kib] [-w webseed] <path>\n");
+			fprintf(stderr, "create: [-H] [-o out.torrent] [-t tracker] [-p piece_kib] [-w webseed] <path>\n");
 			return 1;
 		}
 	}
@@ -142,7 +143,11 @@ cmd_create(int argc, char **argv)
 	struct mbt_metainfo *mi;
 	mbt_metainfo_new(&mi);
 
-	int rv = mbt_metainfo_set_content(mi, argv[0], piece_kib * 1024);
+	/* -H: BEP 52 hybrid by the pirateface packing standard; it sets the piece size. */
+	if (hybrid && set_plen)
+		errx(1, "-H sets the piece size: drop -p");
+	int rv = hybrid ? mbt_metainfo_set_content_hybrid(mi, argv[0])
+	                : mbt_metainfo_set_content(mi, argv[0], piece_kib * 1024);
 	if (rv < 0) errx(1, "set_content: %s", strerror(-rv));
 
 	if (tracker)
@@ -180,7 +185,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: mbt-torrent <command> [args]\n");
-	fprintf(stderr, "  create [-o out.torrent] [-t tracker] [-p piece_kib] [-w webseed] <file|dir>\n");
+	fprintf(stderr, "  create [-H] [-o out.torrent] [-t tracker] [-p piece_kib] [-w webseed] <file|dir>\n");
 	fprintf(stderr, "  show <file.torrent>\n");
 	fprintf(stderr, "  magnet <file.torrent>\n");
 	exit(1);

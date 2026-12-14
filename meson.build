@@ -136,6 +136,7 @@ bt_src = [
   'ev_poll.c',
   'ratelimit.c',
   'holepunch.c',
+  'hybrid.c',
   'info.c',
   'lsd.c',
   'magnet.c',

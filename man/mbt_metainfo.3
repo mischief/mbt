@@ -7,6 +7,7 @@
 .Nm mbt_metainfo_parse ,
 .Nm mbt_metainfo_free ,
 .Nm mbt_metainfo_set_content ,
+.Nm mbt_metainfo_set_content_hybrid ,
 .Nm mbt_metainfo_add_tracker ,
 .Nm mbt_metainfo_add_webseed ,
 .Nm mbt_metainfo_webseed_count ,
@@ -50,6 +51,8 @@
 .Fn mbt_metainfo_free "struct mbt_metainfo *mi"
 .Ft int
 .Fn mbt_metainfo_set_content "struct mbt_metainfo *mi" "const char *path" "uint32_t piece_length"
+.Ft int
+.Fn mbt_metainfo_set_content_hybrid "struct mbt_metainfo *mi" "const char *path"
 .Ft int
 .Fn mbt_metainfo_add_tracker "struct mbt_metainfo *mi" "const char *url"
 .Ft int
@@ -137,6 +140,8 @@ releases all resources, including embedded pieces and strings.
 The builder functions are:
 .Fn mbt_metainfo_set_content
 which reads files and computes SHA-1 piece hashes,
+.Fn mbt_metainfo_set_content_hybrid
+which makes a BEP 52 hybrid torrent by the pirateface packing standard,
 .Fn mbt_metainfo_add_tracker
 for announce URLs,
 .Fn mbt_metainfo_add_node
@@ -190,6 +195,19 @@ Its swarm uses the first 20 bytes of the v2 hash, so
 and
 .Fn mbt_metainfo_infohash_hex
 return those 20 bytes.
+.Pp
+.Fn mbt_metainfo_set_content_hybrid
+reads a folder, or one file, and makes the same info dict as other tools
+that follow the standard.
+Files sort by path part in byte order, and a top-level
+.Pa .pad
+folder is left out.
+The piece length comes from the total size, from 256 KiB to 256 MiB.
+With two or more files, a padding file named
+.Pa .pad/ Ns Ar n Ns - Ns Ar length
+follows each file.
+It makes the piece layers, and it clears the private flag.
+.Pp
 .Fn mbt_metainfo_piece_layers
 returns the encoded
 .Dq piece layers

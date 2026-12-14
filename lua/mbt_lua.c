@@ -3342,11 +3342,14 @@ l_create(lua_State *L)
 	lua_Integer plen = 256 * 1024;
 	unsigned char *out = NULL;
 	size_t len = 0;
-	int rv;
+	int rv, hybrid = 0;
 
 	if (!lua_isnoneornil(L, 2)) {
 		luaL_checktype(L, 2, LUA_TTABLE);
 		plen = opt_int(L, 2, "piece_length", plen);
+		lua_getfield(L, 2, "hybrid");
+		hybrid = lua_toboolean(L, -1);
+		lua_pop(L, 1);
 	}
 	luaL_argcheck(L, plen > 0 && plen <= UINT32_MAX, 2, "bad piece_length");
 	if ((rv = mbt_metainfo_new(&mi)) < 0)
@@ -3379,7 +3382,8 @@ l_create(lua_State *L)
 		lua_settop(L, 2);
 	}
 	if (rv >= 0)
-		rv = mbt_metainfo_set_content(mi, path, (uint32_t)plen);
+		rv = hybrid ? mbt_metainfo_set_content_hybrid(mi, path)
+		            : mbt_metainfo_set_content(mi, path, (uint32_t)plen);
 	if (rv >= 0)
 		rv = mbt_metainfo_encode(mi, &out, &len);
 	mbt_metainfo_free(mi);

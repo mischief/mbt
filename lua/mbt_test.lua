@@ -95,6 +95,11 @@ local padded = assert(mbt.metainfo("d4:infod5:filesld6:lengthi3e4:pathl1:aeed" .
     "4:name1:t12:piece lengthi16e6:pieces40:" .. ("x"):rep(40) .. "ee"))
 assert(not padded.files[1].pad and padded.files[2].pad and not padded.files[3].pad)
 
+-- hybrid: BEP 52 by the pirateface packing standard, which sets the piece size
+local hyb = assert(mbt.metainfo(assert(mbt.create(seed_path, {hybrid = true}))))
+assert(hyb.meta_version == 2 and hyb.infohash_v2 and #hyb.infohash_v2 == 64)
+assert(hyb.piece_length == 256 * 1024 and hyb.files[1].pieces_root)
+
 local torrent = assert(mbt.create(seed_path, {piece_length = 16384}))
 local torrent_path = tmp .. "/data.torrent"
 write_file(torrent_path, torrent)
