@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
+#include "mbt/bitmap.h"
 #include "mbt/event.h"
 #include "mbt/conn.h"
 #include "mbt/infohash.h"
@@ -30,11 +31,15 @@
 
 #define BT_INTERESTED 2
 #define BT_HAVE       4
+#define BT_BITFIELD   5
 #define BT_REQUEST    6
 #define BT_PORT       9
 #define BT_EXTENSION  20
 #define MARKER_PIECE  77
 #define PIECES        128
+
+/* Piece count for the next rig_start; 0 is a magnet without metadata. */
+static uint32_t rig_pieces = PIECES;
 
 static const char IH_HEX[] = "0123456789abcdef0123456789abcdef01234567";
 
@@ -47,6 +52,7 @@ struct rig {
 	int have_marker;        /* saw HAVE(MARKER_PIECE) */
 	int other_haves;        /* any HAVE that is not the marker */
 	int requests;
+	int bitfields;
 	int interested;
 	int holepunches;
 	struct mbt_hp_msg hp;
@@ -82,6 +88,14 @@ on_have(struct mbt_peer *p, uint32_t piece, void *arg)
 	} else {
 		r->other_haves++;
 	}
+}
+
+static void
+on_bitfield(struct mbt_peer *p, struct mbt_bitmap *bits, void *arg)
+{
+	struct rig *r = arg;
+	(void)p; (void)bits;
+	r->bitfields++;
 }
 
 static void
@@ -202,6 +216,7 @@ rig_start(struct rig *r)
 		.on_have = on_have,
 		.on_interest = on_interest,
 		.on_request = on_request,
+		.on_bitfield = on_bitfield,
 		.on_error = on_error,
 		.on_holepunch = on_holepunch,
 	};
@@ -217,7 +232,7 @@ rig_start(struct rig *r)
 	CHECK(mbt_conn_new(r->ev, &conn, sv[0], NULL, NULL, NULL) == 0, "conn");
 
 	memset(id, 'L', sizeof(id));
-	CHECK(mbt_peer_new(&r->peer, r->ev, conn, r->ih, id, PIECES,
+	CHECK(mbt_peer_new(&r->peer, r->ev, conn, r->ih, id, rig_pieces,
 	    MBT_SOURCE_TRACKER, &cb, r) == 0, "peer_new");
 
 	/* Read our handshake, answer with one that enables BEP 10. */
@@ -610,6 +625,102 @@ test_yourip(void)
 	rig_close(&r);
 }
 
+/* 130 pieces in 17 bytes: every piece, spare bits zero. */
+static void
+fill_bitfield(uint8_t *b, size_t len, uint8_t last)
+{
+	memset(b, 0xff, len);
+	b[len - 1] = last;
+}
+
+/* A bitfield of the right size with zero spare bits is accepted. */
+static void
+test_bitfield_ok(void)
+{
+	struct rig r;
+	uint8_t b[17];
+
+	printf("test_bitfield_ok\n"); fflush(stdout);
+	rig_pieces = 130;
+	rig_open(&r, NULL, 0);
+	fill_bitfield(b, sizeof(b), 0xc0);
+	send_msg(r.fd, BT_BITFIELD, b, sizeof(b));
+	expect_marker(&r, "bitfield ok");
+	CHECK(r.bitfields == 1, "bitfield not delivered");
+	CHECK(mbt_bitmap_count(mbt_peer_bitfield(r.peer)) == 130, "count");
+	rig_close(&r);
+	rig_pieces = PIECES;
+}
+
+/* Send one bitfield to a peer that knows rig_pieces, and expect a drop. */
+static void
+bitfield_bad(const char *what, const uint8_t *b, size_t len)
+{
+	struct rig r;
+
+	rig_open(&r, NULL, 0);
+	send_msg(r.fd, BT_BITFIELD, b, len);
+	send_have(r.fd, MARKER_PIECE);
+	run(&r);
+	CHECK(r.error && r.err == -EPROTO, "%s: accepted (%d)", what, r.err);
+	CHECK(r.bitfields == 0, "%s: delivered", what);
+	rig_close(&r);
+}
+
+/* Empty, short, long, and spare bits set: each one drops the peer. */
+static void
+test_bitfield_bad(void)
+{
+	uint8_t b[18];
+
+	printf("test_bitfield_bad\n"); fflush(stdout);
+	rig_pieces = 130;
+	fill_bitfield(b, sizeof(b), 0xc0);
+	bitfield_bad("empty", b, 0);
+	bitfield_bad("short", b, 16);
+	bitfield_bad("long", b, 18);
+	fill_bitfield(b, 17, 0xc1);
+	bitfield_bad("spare bit", b, 17);
+	rig_pieces = PIECES;
+}
+
+/* Before metadata the count is unknown: keep the bitfield, and check it
+ * when the count comes. */
+static void
+test_bitfield_early(void)
+{
+	struct rig r;
+	uint8_t b[17];
+
+	printf("test_bitfield_early\n"); fflush(stdout);
+	rig_pieces = 0;
+	fill_bitfield(b, sizeof(b), 0xc0);
+
+	rig_open(&r, NULL, 0);
+	send_msg(r.fd, BT_BITFIELD, b, sizeof(b));
+	expect_marker(&r, "early bitfield");
+	CHECK(mbt_peer_set_piece_count(r.peer, 130) == 0, "early ok refused");
+	CHECK(r.bitfields == 2, "bitfield not delivered again: %d", r.bitfields);
+	CHECK(mbt_bitmap_bits(mbt_peer_bitfield(r.peer)) == 130 &&
+	    mbt_bitmap_count(mbt_peer_bitfield(r.peer)) == 130, "early bits");
+	rig_close(&r);
+
+	rig_open(&r, NULL, 0);
+	send_msg(r.fd, BT_BITFIELD, b, sizeof(b));
+	expect_marker(&r, "early long");
+	CHECK(mbt_peer_set_piece_count(r.peer, 128) == -EPROTO, "early long accepted");
+	CHECK(mbt_peer_bitfield(r.peer) == NULL, "bad bitfield kept");
+	rig_close(&r);
+
+	b[16] = 0xc1;
+	rig_open(&r, NULL, 0);
+	send_msg(r.fd, BT_BITFIELD, b, sizeof(b));
+	expect_marker(&r, "early spare");
+	CHECK(mbt_peer_set_piece_count(r.peer, 130) == -EPROTO, "early spare accepted");
+	rig_close(&r);
+	rig_pieces = PIECES;
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -629,6 +740,9 @@ static const struct {
 	{ "holepunch_unadvertised", test_holepunch_unadvertised },
 	{ "holepunch_send", test_holepunch_send },
 	{ "yourip", test_yourip },
+	{ "bitfield_ok", test_bitfield_ok },
+	{ "bitfield_bad", test_bitfield_bad },
+	{ "bitfield_early", test_bitfield_early },
 };
 
 /* With no argument run every case; with a name, only that one. */

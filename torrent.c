@@ -2298,12 +2298,16 @@ on_metadata(struct mbt_peer *p, int piece, const void *data, size_t len, void *a
 			             t->piece_length, (unsigned long long)t->total_length);
 
 		/* Drive all peers now that we have metadata */
-		struct torrent_peer *tp;
+		struct torrent_peer *tp, *ntp;
 		int npeers = 0;
-		TAILQ_FOREACH(tp, &t->peers, entry) {
+		for (tp = TAILQ_FIRST(&t->peers); tp; tp = ntp) {
+			ntp = TAILQ_NEXT(tp, entry);
 			npeers++;
-			/* Update piece_count — applies deferred HAVE_ALL */
-			mbt_peer_set_piece_count(tp->peer, t->piece_count);
+			/* Applies a deferred HAVE_ALL, and checks an early bitfield. */
+			if (mbt_peer_set_piece_count(tp->peer, t->piece_count) < 0) {
+				mbt_peer_disconnect(tp->peer);
+				continue;
+			}
 			/* Re-send interested in case it was missed */
 			mbt_peer_send_interested(tp->peer, 1);
 			mbt_log_debug(MBT_LOG_TORRENT, "post-metadata: peer %s:%hu choked=%d pieces=%p",

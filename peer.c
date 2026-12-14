@@ -149,6 +149,15 @@ peer_write_packed(struct mbt_peer *p, struct mbt_packer *pk)
 	return peer_write_msg(p, pk->start, used) < 0 ? -EIO : 0;
 }
 
+/* BEP 3: a bitfield has ceil(count/8) bytes, and its spare bits are zero. */
+static int
+bitfield_fits(const uint8_t *buf, size_t len, uint32_t count)
+{
+	if (len != ((size_t)count + 7) / 8)
+		return 0;
+	return count % 8 == 0 || (buf[len - 1] & (0xff >> (count % 8))) == 0;
+}
+
 static void
 peer_error(struct mbt_peer *p, int err)
 {
@@ -604,7 +613,16 @@ peer_rx_body(struct mbt_peer *p, uint8_t cmd)
 		size_t bflen;
 		if ((rv = peer_take_rest(p, &bfbuf, &bflen)) < 0)
 			return rv;
+		/* Without metadata the count is not known: check it later. */
+		if (p->piece_count > 0 &&
+		    !bitfield_fits(bfbuf, bflen, p->piece_count)) {
+			mbt_log_debug(MBT_LOG_PEER, "%s:%hu: bad bitfield (%zu bytes)",
+			              p->addr, p->conn_port, bflen);
+			free(bfbuf);
+			return -EPROTO;
+		}
 		mbt_bitmap_unref(p->bitfield);
+		p->bitfield = NULL;
 		mbt_bitmap_fromarray(&p->bitfield, bfbuf, bflen, p->piece_count);
 		free(bfbuf);
 		if (p->cb.on_bitfield)
@@ -1079,10 +1097,37 @@ mbt_peer_set_our_reqq(struct mbt_peer *p, int reqq)
 	p->our_reqq = reqq;
 }
 
-void
+int
 mbt_peer_set_piece_count(struct mbt_peer *p, uint32_t count)
 {
+	uint32_t old = p->piece_count;
+
 	p->piece_count = count;
+	/* Check a bitfield that came before the metadata. */
+	if (old == 0 && count > 0 && p->bitfield && !p->have_all) {
+		struct mbt_bitmap *bf = p->bitfield;
+		size_t len = mbt_bitmap_bytes(bf);
+		uint8_t *raw = malloc(len ? len : 1);
+		int ok;
+
+		if (!raw)
+			return -ENOMEM;
+		mbt_bitmap_raw(bf, raw, len);
+		ok = bitfield_fits(raw, len, count);
+		p->bitfield = NULL;
+		if (ok)
+			mbt_bitmap_fromarray(&p->bitfield, raw, len, count);
+		free(raw);
+		mbt_bitmap_unref(bf);
+		if (!ok) {
+			mbt_log_debug(MBT_LOG_PEER, "%s:%hu: bad bitfield (%zu bytes)",
+			              p->addr, p->conn_port, len);
+			return -EPROTO;
+		}
+		if (p->bitfield && p->cb.on_bitfield)
+			p->cb.on_bitfield(p, p->bitfield, p->cb_arg);
+		return 0;
+	}
 	/* Apply deferred HAVE_ALL */
 	if (p->have_all && count > 0) {
 		p->have_all = 0;
@@ -1094,6 +1139,7 @@ mbt_peer_set_piece_count(struct mbt_peer *p, uint32_t count)
 		if (p->cb.on_bitfield)
 			p->cb.on_bitfield(p, p->bitfield, p->cb_arg);
 	}
+	return 0;
 }
 
 void

@@ -204,6 +204,10 @@ sets the maximum outstanding requests advertised to the remote peer.
 .Fn mbt_peer_set_piece_count
 updates the peer's piece count after metadata is received,
 applying any deferred HAVE_ALL bitfield.
+It checks a bitfield that came before the metadata, and returns
+.Er EPROTO
+as a negative value if the bitfield does not fit the count.
+The caller then disconnects the peer.
 These three are called internally by the session layer when the
 relevant state becomes available.
 .Pp

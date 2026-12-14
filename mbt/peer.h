@@ -139,7 +139,7 @@ MBT_API void mbt_peer_set_our_metadata_size(struct mbt_peer *p, size_t sz);
 MBT_API void mbt_peer_set_our_reqq(struct mbt_peer *p, int reqq);
 /* Keepalives: the first after sec seconds, then each sec/2. The default is 120. */
 MBT_API void mbt_peer_set_keepalive(struct mbt_peer *p, int sec);
-MBT_API void mbt_peer_set_piece_count(struct mbt_peer *p, uint32_t count);
+MBT_API int mbt_peer_set_piece_count(struct mbt_peer *p, uint32_t count);
 MBT_API uint8_t mbt_peer_ut_pex_id(struct mbt_peer *p);
 /* BEP 55: does the peer support ut_holepunch (advertised in its handshake)? */
 MBT_API int mbt_peer_supports_holepunch(struct mbt_peer *p);
