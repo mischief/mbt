@@ -131,6 +131,8 @@ test('tracker_scrape', tracker_scrape_test, timeout: 30)
 
 metainfo_test = executable('metainfo_test', 'metainfo_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('metainfo', metainfo_test)
+metainfo_v2_test = executable('metainfo_v2_test', 'metainfo_v2_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('metainfo_v2', metainfo_v2_test)
 bencode_test = executable('bencode_test', 'bencode_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('bencode', bencode_test)
 

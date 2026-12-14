@@ -3288,6 +3288,8 @@ l_metainfo(lua_State *L)
 	lua_createtable(L, 0, 12);
 	SET_STR("name", mbt_metainfo_name(mi));
 	SET_STR("infohash", mbt_metainfo_infohash_hex(mi));
+	SET_STR("infohash_v2", mbt_metainfo_infohash_v2_hex(mi));
+	SET_INT("meta_version", mbt_metainfo_meta_version(mi));
 	SET_STR("comment", mbt_metainfo_comment(mi));
 	SET_INT("piece_count", mbt_metainfo_piece_count(mi));
 	SET_INT("piece_length", mbt_metainfo_piece_length(mi));
@@ -3315,6 +3317,13 @@ l_metainfo(lua_State *L)
 		SET_INT("length", mbt_metainfo_file_length(mi, i));
 		lua_pushboolean(L, mbt_metainfo_file_pad(mi, i));
 		lua_setfield(L, -2, "pad");
+		if (mbt_metainfo_file_pieces_root(mi, i)) {
+			char root[65];
+
+			mbt_hex_encode((unsigned char *)mbt_metainfo_file_pieces_root(mi, i), 32,
+			               root, sizeof(root));
+			SET_STR("pieces_root", root);
+		}
 		lua_rawseti(L, -2, i + 1);
 	}
 	lua_setfield(L, -2, "files");
@@ -3392,6 +3401,8 @@ l_magnet(lua_State *L)
 		return fail(L, rv);
 	lua_createtable(L, 0, 4);
 	SET_STR("infohash", m.infohash_hex);
+	if (m.infohash_v2_hex[0])
+		SET_STR("infohash_v2", m.infohash_v2_hex);
 	SET_STR("name", m.display_name);
 	lua_createtable(L, m.tracker_count, 0);
 	for (i = 0; i < m.tracker_count; i++) {

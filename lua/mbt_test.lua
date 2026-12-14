@@ -57,6 +57,11 @@ local m = assert(mbt.magnet("magnet:?xt=urn:btih:" .. hex ..
 assert(m.infohash == hex)
 assert(m.name == "name")
 assert(m.trackers[1] == "udp://example.org:80")
+assert(m.infohash_v2 == nil)
+-- BEP 52: a hybrid magnet also has a SHA-256 hash
+local v2 = string.rep("CD", 32)
+m = assert(mbt.magnet("magnet:?xt=urn:btih:" .. hex .. "&xt=urn:btmh:1220" .. v2))
+assert(m.infohash == hex and m.infohash_v2 == v2)
 local r, err = mbt.magnet("not a magnet")
 assert(r == nil and type(err) == "string")
 
@@ -82,6 +87,7 @@ assert(mi.files[1].length == #payload)
 assert(#mi.infohash == 40)
 assert(mbt.metainfo("garbage") == nil)
 assert(mi.files[1].pad == false)
+assert(mi.meta_version == 1 and mi.infohash_v2 == nil and mi.files[1].pieces_root == nil)
 -- BEP 47: a file with "p" in attr is padding
 local padded = assert(mbt.metainfo("d4:infod5:filesld6:lengthi3e4:pathl1:aeed" ..
     "4:attr1:p6:lengthi13e4:pathl4:.pad2:13eed6:lengthi2e4:pathl1:beee" ..

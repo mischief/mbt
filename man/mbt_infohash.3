@@ -30,11 +30,19 @@ Reference-counted infohash objects for identifying torrents.
 .Fn mbt_infohash_new
 creates a new infohash by parsing
 .Fa str
-as a 40-character hex string.
+as a hex string.
 .Fa type
-must be
-.Dv MBT_INFOHASH_SHA1 .
+is
+.Dv MBT_INFOHASH_SHA1
+for a 40-character string, or
+.Dv MBT_INFOHASH_SHA256
+for the 64-character BEP 52 hash.
 Returns 0 on success, negative errno on failure.
+.Pp
+A v2 swarm uses the first 20 bytes of the SHA-256 hash on the wire,
+in the DHT and at trackers.
+.Fa hash_sha1
+holds those 20 bytes for both types.
 .Pp
 .Fn mbt_infohash_ref
 increments the reference count.
@@ -45,8 +53,8 @@ is a cleanup helper that takes a pointer-to-pointer.
 .Pp
 .Fn mbt_infohash_string
 writes the hex representation into
-.Fa buf
-(must be at least 41 bytes).
+.Fa buf .
+It must hold 41 bytes for SHA-1 and 65 for SHA-256.
 Returns bytes written or negative errno.
 .Pp
 .Fn mbt_infohash_cmp

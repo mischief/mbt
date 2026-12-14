@@ -25,7 +25,12 @@ mbt_infohash_new(struct mbt_infohash **ih, int type, const char *str)
 
 	infohash->type = type;
 
-	rv = mbt_hex_decode(infohash->hash_sha1, sizeof(infohash->hash_sha1), str);
+	if(type == MBT_INFOHASH_SHA256 && strlen(str) == MBT_INFOHASH_SHA256HEXLEN)
+		rv = mbt_hex_decode(infohash->hash_sha256, sizeof(infohash->hash_sha256), str);
+	else if(type == MBT_INFOHASH_SHA1)
+		rv = mbt_hex_decode(infohash->hash_sha1, sizeof(infohash->hash_sha1), str);
+	else
+		rv = -EINVAL;
 	if(rv < 0){
 		free(infohash);
 		return rv;
@@ -69,16 +74,21 @@ mbt_infohash_unrefp(struct mbt_infohash **ih)
 int
 mbt_infohash_string(struct mbt_infohash *ih, char *buf, size_t sz)
 {
-	if(sz < MBT_MBT_INFOHASH_SHA1HEXLEN+1)
+	size_t n;
+
+	if(ih->type == MBT_INFOHASH_SHA1)
+		n = sizeof(ih->hash_sha1);
+	else if(ih->type == MBT_INFOHASH_SHA256)
+		n = sizeof(ih->hash_sha256);
+	else
+		return -EINVAL;
+	if(sz < n * 2 + 1)
 		return -EINVAL;
 
-	if(ih->type != MBT_INFOHASH_SHA1)
+	if(mbt_hex_encode(ih->hash_sha256, n, buf, sz) < 0)
 		return -EINVAL;
 
-	if(mbt_hex_encode(ih->hash_sha1, sizeof(ih->hash_sha1), buf, sz) < 0)
-		return -EINVAL;
-
-	buf[sz-1] = 0;
+	buf[n * 2] = 0;
 
 	return 0;
 }
@@ -92,6 +102,8 @@ mbt_infohash_cmp(struct mbt_infohash *a, struct mbt_infohash *b)
 	switch(a->type){
 	case MBT_INFOHASH_SHA1:
 		return memcmp(a->hash_sha1, b->hash_sha1, sizeof(a->hash_sha1));
+	case MBT_INFOHASH_SHA256:
+		return memcmp(a->hash_sha256, b->hash_sha256, sizeof(a->hash_sha256));
 	}
 
 	abort();

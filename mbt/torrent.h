@@ -33,6 +33,8 @@ struct mbt_file {
 	uint64_t offset;       /* byte offset within the torrent data */
 	uint64_t length;
 	int pad;               /* BEP 47 padding: reads as zeros, has no disk file */
+	int has_root;          /* BEP 52: pieces_root is set */
+	uint8_t pieces_root[32]; /* BEP 52: merkle root of the file's 16 KiB blocks */
 };
 
 /* Torrent configuration */

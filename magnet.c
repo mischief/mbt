@@ -129,6 +129,17 @@ mbt_magnet_parse(const char *uri, struct mbt_magnet *out)
 					free(param);
 					return -EINVAL;
 				}
+			} else if (strncmp(val, "urn:btmh:1220", 13) == 0) {
+				/* BEP 52: a multihash, 0x12 for SHA-256, 0x20 bytes. */
+				const char *hash = val + 13;
+
+				if (strlen(hash) != 64 || strspn(hash, "0123456789abcdefABCDEF") != 64) {
+					free(param);
+					return -EINVAL;
+				}
+				for (int i = 0; i < 64; i++)
+					out->infohash_v2_hex[i] = toupper((unsigned char)hash[i]);
+				out->infohash_v2_hex[64] = '\0';
 			}
 		} else if (klen == 2 && memcmp(param, "dn", 2) == 0) {
 			free(out->display_name);
@@ -148,9 +159,9 @@ next:
 		p = *end ? end + 1 : end;
 	}
 
-	/* Must have an infohash */
+	/* Must have a v1 infohash. A v2-only magnet is not supported. */
 	if (out->infohash_hex[0] == '\0')
-		return -EINVAL;
+		return out->infohash_v2_hex[0] ? -ENOTSUP : -EINVAL;
 
 	return 0;
 }

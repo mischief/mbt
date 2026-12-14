@@ -220,7 +220,7 @@ static void
 test_encode_keeps_info(void)
 {
 	static const char tor[] =
-	    "d4:infod6:lengthi18e12:meta versioni2e4:name1:t12:piece lengthi16e"
+	    "d4:infod6:lengthi18e4:name1:t12:piece lengthi16e6:source3:abc"
 	    "6:pieces40:0123456789abcdef01230123456789abcdef0123ee";
 	struct mbt_metainfo *mi, *mi2;
 	unsigned char *buf;
@@ -230,7 +230,7 @@ test_encode_keeps_info(void)
 	assert(mbt_metainfo_add_webseed(mi, "http://x/t") == 0);
 	assert(mbt_metainfo_add_tracker(mi, "udp://a:1") == 0);
 	assert(mbt_metainfo_encode(mi, &buf, &len) == 0);
-	assert(memmem(buf, len, "12:meta versioni2e", 18) != NULL);
+	assert(memmem(buf, len, "6:source3:abc", 13) != NULL);
 	assert(mbt_metainfo_parse(&mi2, buf, len) == 0);
 	assert(strcmp(mbt_metainfo_infohash_hex(mi), mbt_metainfo_infohash_hex(mi2)) == 0);
 	assert(mbt_metainfo_webseed_count(mi2) == 1);

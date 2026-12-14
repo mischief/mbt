@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/queue.h>
+#include <sys/types.h>
+#include <sha2.h>
 
 #include "mbt/be.h"
 #include "mbt/log.h"
@@ -115,6 +117,117 @@ info_files(struct mbt_info *in, struct mbt_be_value *be)
 	return offset > 0 ? 0 : -EINVAL;
 }
 
+/* One file of a BEP 52 file tree, in tree order. */
+struct v2_file {
+	char *path;
+	uint64_t length;
+	const struct mbt_be_value *root;
+};
+
+struct v2_list {
+	struct v2_file *f;
+	int n, cap;
+};
+
+#define TREE_DEPTH_MAX 64
+
+/* Walk a file tree dict. Keys are path parts; a "" key holds a file. */
+static int
+tree_walk(const struct mbt_be_value *dir, char *path, size_t plen, int depth, struct v2_list *out)
+{
+	struct mbt_be_value *e;
+
+	if (dir->type != BE_DICTIONARY || depth > TREE_DEPTH_MAX)
+		return -EINVAL;
+	TAILQ_FOREACH(e, &dir->listhead, next) {
+		if (e->key_len == 0) {
+			struct mbt_be_value *len = mbt_be_find(e, "length");
+			struct mbt_be_value *root = mbt_be_find(e, "pieces root");
+			struct v2_file *f;
+
+			if (e->type != BE_DICTIONARY || plen == 0 || !len ||
+			    len->type != BE_INTEGER || len->integer < 0)
+				return -EINVAL;
+			if (len->integer > 0 &&
+			    (!root || root->type != BE_STRING || root->string.len != 32))
+				return -EINVAL;
+			if (out->n == out->cap) {
+				int cap = out->cap ? out->cap * 2 : 16;
+				struct v2_file *nf = realloc(out->f, (size_t)cap * sizeof(*nf));
+
+				if (!nf)
+					return -ENOMEM;
+				out->f = nf;
+				out->cap = cap;
+			}
+			f = &out->f[out->n];
+			if ((f->path = strndup(path, plen)) == NULL)
+				return -ENOMEM;
+			f->length = (uint64_t)len->integer;
+			f->root = len->integer > 0 ? root : NULL;
+			out->n++;
+			continue;
+		}
+		size_t n = plen + (plen > 0) + e->key_len;
+		int rv;
+
+		if (n + 1 > PATH_LEN_MAX || memchr(e->key, '\0', e->key_len) || memchr(e->key, '/', e->key_len))
+			return -EINVAL;
+		if (plen > 0)
+			path[plen] = '/';
+		memcpy(path + plen + (plen > 0), e->key, e->key_len);
+		if ((rv = tree_walk(e, path, n, depth + 1, out)) < 0)
+			return rv;
+	}
+	return 0;
+}
+
+/*
+ * BEP 52 hybrid: the file tree lists the same files as the v1 list, in the
+ * same order, without padding. Each file with data starts on a piece edge.
+ * Copy each pieces root into the v1 file table.
+ */
+static int
+info_v2(struct mbt_info *in, struct mbt_be_value *be)
+{
+	struct mbt_be_value *tree = mbt_be_find(be, "file tree");
+	struct v2_list list = {0};
+	char path[PATH_LEN_MAX];
+	int rv, j = 0;
+
+	if ((in->piece_length & (in->piece_length - 1)) != 0 || in->piece_length < 16384)
+		return -EINVAL;
+	if (!tree || (rv = tree_walk(tree, path, 0, 0, &list)) < 0 || list.n == 0) {
+		rv = tree ? rv : -EINVAL;
+		goto out;
+	}
+	rv = -EINVAL;
+	for (int i = 0; i < in->file_count; i++) {
+		struct mbt_file *f = &in->files[i];
+
+		if (f->pad)
+			continue;
+		if (j == list.n || f->length != list.f[j].length ||
+		    strcmp(f->path, list.f[j].path) != 0 ||
+		    (f->length > 0 && f->offset % in->piece_length != 0))
+			goto out;
+		if (list.f[j].root) {
+			memcpy(f->pieces_root, list.f[j].root->string.buf, 32);
+			f->has_root = 1;
+		}
+		j++;
+	}
+	if (j == list.n)
+		rv = 0;
+out:
+	if (rv == -EINVAL)
+		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: bad BEP 52 file tree");
+	for (int i = 0; i < list.n; i++)
+		free(list.f[i].path);
+	free(list.f);
+	return rv;
+}
+
 int
 info_parse(struct mbt_info *in, const void *buf, size_t len)
 {
@@ -144,6 +257,21 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 	v = mbt_be_find(be, "private");
 	in->is_private = v && v->type == BE_INTEGER && v->integer == 1;
 
+	in->meta_version = 1;
+	v = mbt_be_find(be, "meta version");
+	if (v && (v->type != BE_INTEGER || v->integer != 2)) {
+		rv = -ENOTSUP;
+		goto fail;
+	}
+	/* A v2-only torrent has no v1 file list or pieces. */
+	if (v && !mbt_be_find(be, "pieces")) {
+		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: v2-only torrents are not supported");
+		rv = -ENOTSUP;
+		goto fail;
+	}
+	if (v)
+		in->meta_version = 2;
+
 	if ((rv = info_files(in, be)) < 0)
 		goto fail;
 
@@ -163,6 +291,16 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 	}
 	in->piece_count = (uint32_t)(v->string.len / 20);
 	in->pieces_off = v->src_off + v->src_len - v->string.len;
+
+	if (in->meta_version == 2) {
+		SHA2_CTX ctx;
+
+		if ((rv = info_v2(in, be)) < 0)
+			goto fail;
+		SHA256Init(&ctx);
+		SHA256Update(&ctx, buf, len);
+		SHA256Final(in->sha256, &ctx);
+	}
 	return 0;
 
 unsafe:

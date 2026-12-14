@@ -58,6 +58,13 @@ struct mbt_metainfo {
 
 	struct mbt_infohash *ih;
 	char infohash_hex[41];
+
+	/* BEP 52 */
+	int meta_version;
+	struct mbt_infohash *ih_v2;
+	char infohash_v2_hex[65];
+	uint8_t *piece_layers;  /* the encoded "piece layers" value, kept for encode */
+	size_t piece_layers_len;
 };
 
 /* --- Lifecycle --- */
@@ -89,6 +96,8 @@ mbt_metainfo_free(struct mbt_metainfo *mi)
 	for (int i = 0; i < mi->webseed_count; i++)
 		free(mi->webseeds[i]);
 	if (mi->ih) mbt_infohash_unref(mi->ih);
+	if (mi->ih_v2) mbt_infohash_unref(mi->ih_v2);
+	free(mi->piece_layers);
 	free(mi);
 }
 
@@ -179,6 +188,27 @@ mbt_metainfo_parse(struct mbt_metainfo **out, const void *data, size_t len)
 	mi->is_private = in.is_private;
 	mi->files = in.files;
 	mi->file_count = in.file_count;
+	mi->meta_version = in.meta_version;
+	if (in.meta_version == 2) {
+		mbt_hex_encode(in.sha256, 32, mi->infohash_v2_hex, sizeof(mi->infohash_v2_hex));
+		if ((rv = mbt_infohash_new(&mi->ih_v2, MBT_INFOHASH_SHA256, mi->infohash_v2_hex)) < 0) {
+			mbt_be_unref(be);
+			mbt_metainfo_free(mi);
+			return rv;
+		}
+	}
+
+	/* BEP 52: kept as bytes, so encode writes them back. */
+	struct mbt_be_value *pl = mbt_be_find(be, "piece layers");
+	if (pl && pl->type == BE_DICTIONARY) {
+		if ((mi->piece_layers = malloc(pl->src_len)) == NULL) {
+			mbt_be_unref(be);
+			mbt_metainfo_free(mi);
+			return -ENOMEM;
+		}
+		memcpy(mi->piece_layers, buf + pl->src_off, pl->src_len);
+		mi->piece_layers_len = pl->src_len;
+	}
 
 	/* Trackers */
 	struct mbt_be_value *al = mbt_be_find(be, "announce-list");
@@ -292,6 +322,13 @@ mbt_metainfo_set_content(struct mbt_metainfo *mi, const char *path, uint32_t pie
 	free(mi->raw_info);
 	mi->raw_info = NULL;
 	mi->raw_info_len = 0;
+	free(mi->piece_layers);
+	mi->piece_layers = NULL;
+	mi->piece_layers_len = 0;
+	mbt_infohash_unrefp(&mi->ih_v2);
+	mi->ih_v2 = NULL;
+	mi->infohash_v2_hex[0] = '\0';
+	mi->meta_version = 1;
 	free(mi->pieces);
 	mi->pieces = NULL;
 	for (int i = 0; i < mi->file_count; i++)
@@ -456,6 +493,16 @@ uint16_t mbt_metainfo_node_port(struct mbt_metainfo *mi, int idx) {
 }
 const void *mbt_metainfo_raw_info(struct mbt_metainfo *mi, size_t *len) { if (len) *len = mi->raw_info_len; return mi->raw_info; }
 const char *mbt_metainfo_infohash_hex(struct mbt_metainfo *mi) { return mi->infohash_hex; }
+int mbt_metainfo_meta_version(struct mbt_metainfo *mi) { return mi->meta_version == 2 ? 2 : 1; }
+struct mbt_infohash *mbt_metainfo_infohash_v2(struct mbt_metainfo *mi) { return mi->ih_v2; }
+const char *mbt_metainfo_infohash_v2_hex(struct mbt_metainfo *mi) { return mi->ih_v2 ? mi->infohash_v2_hex : NULL; }
+const uint8_t *
+mbt_metainfo_file_pieces_root(struct mbt_metainfo *mi, int idx)
+{
+	if (idx < 0 || idx >= mi->file_count || !mi->files[idx].has_root)
+		return NULL;
+	return mi->files[idx].pieces_root;
+}
 
 /* --- Encode --- */
 
@@ -523,7 +570,7 @@ mbt_metainfo_encode(struct mbt_metainfo *mi, unsigned char **out, size_t *len)
 
 	if (!mi->raw_info && (rv = info_build(mi)) < 0)
 		return rv;
-	cap = mi->raw_info_len + 64;
+	cap = mi->raw_info_len + mi->piece_layers_len + 96;
 	for (int i = 0; i < mi->tracker_count; i++)
 		cap += 2 * (strlen(mi->trackers[i]) + 24);
 	for (int i = 0; i < mi->webseed_count; i++)
@@ -566,6 +613,10 @@ mbt_metainfo_encode(struct mbt_metainfo *mi, unsigned char **out, size_t *len)
 			mbt_bew_end(&w);
 		}
 		mbt_bew_end(&w);
+	}
+	if (mi->piece_layers) {
+		mbt_bew_key(&w, "piece layers");
+		mbt_bew_raw(&w, mi->piece_layers, mi->piece_layers_len);
 	}
 	if (mi->webseed_count > 0) {
 		mbt_bew_key(&w, "url-list");

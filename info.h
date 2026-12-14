@@ -18,6 +18,8 @@ struct mbt_info {
 	struct mbt_file *files; /* one entry for a single-file torrent */
 	int file_count;
 	int has_pad;            /* a BEP 47 pad file exists */
+	int meta_version;       /* 2 for BEP 52, else 1 */
+	uint8_t sha256[32];     /* BEP 52 infohash, when meta_version is 2 */
 };
 
 /* Parse and check an info dict. On failure nothing is kept. */

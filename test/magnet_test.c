@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: ISC
 #include <assert.h>
+#include <errno.h>
 #include <string.h>
+#include <strings.h>
 
 #include "mbt/magnet.h"
 #include "mbt/infohash.h"
@@ -119,9 +121,38 @@ test_full(void)
 	mbt_magnet_free(&m);
 }
 
+/* BEP 52: urn:btmh: holds a SHA-256 multihash. */
+static void
+test_btmh(void)
+{
+	static const char v2[] = "d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98";
+	struct mbt_magnet m;
+
+	assert(mbt_magnet_parse("magnet:?xt=urn:btih:d43217e5af66216a8e48ce8c10d05fd9d2aa1909"
+	    "&xt=urn:btmh:1220d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98",
+	    &m) == 0);
+	assert(strcmp(m.infohash_hex, "D43217E5AF66216A8E48CE8C10D05FD9D2AA1909") == 0);
+	assert(strcasecmp(m.infohash_v2_hex, v2) == 0);
+	mbt_magnet_free(&m);
+
+	/* v1 only: no v2 hash */
+	assert(mbt_magnet_parse("magnet:?xt=urn:btih:d43217e5af66216a8e48ce8c10d05fd9d2aa1909", &m) == 0);
+	assert(m.infohash_v2_hex[0] == '\0');
+	mbt_magnet_free(&m);
+
+	/* v2 only, a short hash, and a hash that is not SHA-256 */
+	assert(mbt_magnet_parse("magnet:?xt=urn:btmh:1220d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98",
+	    &m) == -ENOTSUP);
+	mbt_magnet_free(&m);
+	assert(mbt_magnet_parse("magnet:?xt=urn:btih:d43217e5af66216a8e48ce8c10d05fd9d2aa1909"
+	    "&xt=urn:btmh:1220d32a", &m) == -EINVAL);
+	mbt_magnet_free(&m);
+}
+
 int
 main(void)
 {
+	test_btmh();
 	test_basic();
 	test_trackers();
 	test_peers();

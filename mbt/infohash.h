@@ -6,7 +6,9 @@
 
 enum {
 	MBT_INFOHASH_SHA1 = 1,
+	MBT_INFOHASH_SHA256 = 2,      /* BEP 52 v2 */
 	MBT_MBT_INFOHASH_SHA1HEXLEN = 40,
+	MBT_INFOHASH_SHA256HEXLEN = 64,
 };
 
 struct mbt_infohash;
@@ -21,8 +23,13 @@ struct mbt_infohash
 
 	int type;
 
+	/*
+	 * A v2 swarm uses the first 20 bytes of the SHA-256 hash on the wire, in
+	 * the DHT and at trackers, so hash_sha1 holds them for both types.
+	 */
 	union {
 		unsigned char hash_sha1[20];
+		unsigned char hash_sha256[32];
 	};
 };
 

@@ -34,6 +34,8 @@ cmd_show(const char *path)
 
 	printf("Name:       %s\n", mbt_metainfo_name(mi));
 	printf("Hash:       %s\n", mbt_metainfo_infohash_hex(mi));
+	if (mbt_metainfo_infohash_v2_hex(mi))
+		printf("Hash v2:    %s (hybrid)\n", mbt_metainfo_infohash_v2_hex(mi));
 	printf("Piece size: %u (%u KiB)\n", mbt_metainfo_piece_length(mi), mbt_metainfo_piece_length(mi) / 1024);
 	printf("Pieces:     %u\n", mbt_metainfo_piece_count(mi));
 	printf("Size:       %lu bytes\n", (unsigned long)mbt_metainfo_total_length(mi));
@@ -87,6 +89,8 @@ cmd_magnet(const char *path)
 	free(buf);
 
 	printf("magnet:?xt=urn:btih:%s", mbt_metainfo_infohash_hex(mi));
+	if (mbt_metainfo_infohash_v2_hex(mi))
+		printf("&xt=urn:btmh:1220%s", mbt_metainfo_infohash_v2_hex(mi));
 	if (mbt_metainfo_name(mi))
 		printf("&dn=%s", mbt_metainfo_name(mi));
 	for (int i = 0; i < mbt_metainfo_tracker_count(mi); i++)

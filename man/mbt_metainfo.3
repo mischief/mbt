@@ -17,6 +17,10 @@
 .Nm mbt_metainfo_name ,
 .Nm mbt_metainfo_infohash ,
 .Nm mbt_metainfo_infohash_hex ,
+.Nm mbt_metainfo_meta_version ,
+.Nm mbt_metainfo_infohash_v2 ,
+.Nm mbt_metainfo_infohash_v2_hex ,
+.Nm mbt_metainfo_file_pieces_root ,
 .Nm mbt_metainfo_piece_count ,
 .Nm mbt_metainfo_piece_length ,
 .Nm mbt_metainfo_total_length ,
@@ -64,6 +68,14 @@
 .Fn mbt_metainfo_infohash "struct mbt_metainfo *mi"
 .Ft const char *
 .Fn mbt_metainfo_infohash_hex "struct mbt_metainfo *mi"
+.Ft int
+.Fn mbt_metainfo_meta_version "struct mbt_metainfo *mi"
+.Ft "struct mbt_infohash *"
+.Fn mbt_metainfo_infohash_v2 "struct mbt_metainfo *mi"
+.Ft const char *
+.Fn mbt_metainfo_infohash_v2_hex "struct mbt_metainfo *mi"
+.Ft const uint8_t *
+.Fn mbt_metainfo_file_pieces_root "struct mbt_metainfo *mi" "int idx"
 .Ft uint32_t
 .Fn mbt_metainfo_piece_count "struct mbt_metainfo *mi"
 .Ft uint32_t
@@ -143,6 +155,27 @@ in its
 A padding file holds only zeros.
 Its length is part of
 .Fn mbt_metainfo_total_length .
+.Pp
+A BEP 52 hybrid torrent has
+.Dq meta version
+2 and a
+.Dq file tree
+that lists the same files as the v1 list.
+.Fn mbt_metainfo_meta_version
+returns 2 for it, and 1 for a v1 torrent.
+.Fn mbt_metainfo_infohash_v2
+and
+.Fn mbt_metainfo_infohash_v2_hex
+return its SHA-256 infohash, or NULL for a v1 torrent.
+.Fn mbt_metainfo_file_pieces_root
+returns the 32-byte merkle root of a file, or NULL for padding, an
+empty file or a v1 torrent.
+A v2-only torrent, with no v1 pieces, fails with
+.Er ENOTSUP .
+.Fn mbt_metainfo_encode
+writes the
+.Dq piece layers
+of a parsed torrent back unchanged.
 .Pp
 .Fn mbt_metainfo_raw_info
 returns the encoded info dict bytes, used for infohash computation
