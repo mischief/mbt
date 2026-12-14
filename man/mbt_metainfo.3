@@ -20,6 +20,7 @@
 .Nm mbt_metainfo_meta_version ,
 .Nm mbt_metainfo_infohash_v2 ,
 .Nm mbt_metainfo_infohash_v2_hex ,
+.Nm mbt_metainfo_piece_layers ,
 .Nm mbt_metainfo_file_pieces_root ,
 .Nm mbt_metainfo_piece_count ,
 .Nm mbt_metainfo_piece_length ,
@@ -74,6 +75,8 @@
 .Fn mbt_metainfo_infohash_v2 "struct mbt_metainfo *mi"
 .Ft const char *
 .Fn mbt_metainfo_infohash_v2_hex "struct mbt_metainfo *mi"
+.Ft const void *
+.Fn mbt_metainfo_piece_layers "struct mbt_metainfo *mi" "size_t *len"
 .Ft const uint8_t *
 .Fn mbt_metainfo_file_pieces_root "struct mbt_metainfo *mi" "int idx"
 .Ft uint32_t
@@ -172,10 +175,12 @@ returns the 32-byte merkle root of a file, or NULL for padding, an
 empty file or a v1 torrent.
 A v2-only torrent, with no v1 pieces, fails with
 .Er ENOTSUP .
-.Fn mbt_metainfo_encode
-writes the
+.Fn mbt_metainfo_piece_layers
+returns the encoded
 .Dq piece layers
-of a parsed torrent back unchanged.
+dict of a parsed torrent, or NULL.
+.Fn mbt_metainfo_encode
+writes it back unchanged.
 .Pp
 .Fn mbt_metainfo_raw_info
 returns the encoded info dict bytes, used for infohash computation

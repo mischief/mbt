@@ -93,6 +93,8 @@ struct mbt_session *torrent_session(struct mbt_torrent *t);
 /* BEP 52: the v2 swarm hash of a hybrid torrent, 20 bytes, or NULL. */
 struct mbt_infohash *torrent_swarm_v2(struct mbt_torrent *t);
 int torrent_set_v2(struct mbt_torrent *t, const uint8_t sha256[32]);
+/* The encoded "piece layers" dict of a .torrent file. */
+int torrent_set_piece_layers(struct mbt_torrent *t, const void *buf, size_t len);
 struct mbt_conn;
 int torrent_add_peer_incoming_ih(struct mbt_torrent *t, struct mbt_conn *conn,
                                  const uint8_t ext[8], const uint8_t their_id[20],

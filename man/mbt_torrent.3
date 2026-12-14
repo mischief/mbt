@@ -196,6 +196,14 @@ A hybrid torrent is in two swarms.
 The session announces the first 20 bytes of the v2 hash to trackers
 and the DHT too, and it takes incoming peers that ask for either hash.
 It connects to peers with the v1 hash.
+A hybrid torrent checks each piece against its v1 hash and its v2 hash.
+A file of one piece or less has its v2 hash in the metadata.
+For a larger file the v2 hashes come from the
+.Dq piece layers
+of the .torrent file, and a layer that does not hash to the file's root
+fails the add with
+.Er EINVAL .
+With no layer for a file, its pieces get only the v1 check.
 .Fn mbt_torrent_bytes_downloaded
 returns the total number of bytes received from peers since the torrent was added.
 .Fn mbt_torrent_bytes_by_source

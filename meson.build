@@ -139,6 +139,7 @@ bt_src = [
   'info.c',
   'lsd.c',
   'magnet.c',
+  'merkle.c',
   'metainfo.c',
   'mse.c',
   'pack.c',

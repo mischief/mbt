@@ -72,6 +72,8 @@ MBT_API const char *mbt_metainfo_infohash_hex(struct mbt_metainfo *mi);
 MBT_API int mbt_metainfo_meta_version(struct mbt_metainfo *mi);
 MBT_API struct mbt_infohash *mbt_metainfo_infohash_v2(struct mbt_metainfo *mi);
 MBT_API const char *mbt_metainfo_infohash_v2_hex(struct mbt_metainfo *mi);
+/* The encoded "piece layers" dict, or NULL. */
+MBT_API const void *mbt_metainfo_piece_layers(struct mbt_metainfo *mi, size_t *len);
 /* The 32-byte merkle root of a file, or NULL for padding, an empty file or v1. */
 MBT_API const uint8_t *mbt_metainfo_file_pieces_root(struct mbt_metainfo *mi, int idx);
 

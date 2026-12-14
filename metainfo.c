@@ -494,6 +494,7 @@ uint16_t mbt_metainfo_node_port(struct mbt_metainfo *mi, int idx) {
 const void *mbt_metainfo_raw_info(struct mbt_metainfo *mi, size_t *len) { if (len) *len = mi->raw_info_len; return mi->raw_info; }
 const char *mbt_metainfo_infohash_hex(struct mbt_metainfo *mi) { return mi->infohash_hex; }
 int mbt_metainfo_meta_version(struct mbt_metainfo *mi) { return mi->meta_version == 2 ? 2 : 1; }
+const void *mbt_metainfo_piece_layers(struct mbt_metainfo *mi, size_t *len) { *len = mi->piece_layers_len; return mi->piece_layers; }
 struct mbt_infohash *mbt_metainfo_infohash_v2(struct mbt_metainfo *mi) { return mi->ih_v2; }
 const char *mbt_metainfo_infohash_v2_hex(struct mbt_metainfo *mi) { return mi->ih_v2 ? mi->infohash_v2_hex : NULL; }
 const uint8_t *

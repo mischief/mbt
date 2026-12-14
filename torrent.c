@@ -27,6 +27,7 @@
 #include "mbt/holepunch.h"
 #include "net.h"
 #include "internal.h"
+#include "merkle.h"
 #include "mbt/picker.h"
 #include "mbt/peer_source.h"
 #include "mbt/storage.h"
@@ -121,6 +122,8 @@ struct mbt_torrent {
 	struct mbt_infohash *ih;
 	struct mbt_infohash *ih_v2;   /* BEP 52 SHA-256, or NULL */
 	struct mbt_infohash *swarm_v2; /* the first 20 bytes of ih_v2, as a SHA-1 type */
+	uint8_t *layers;               /* BEP 52 piece layers of all files */
+	const uint8_t **file_layer;    /* [file_count]: a file's piece hashes, or NULL */
 	struct mbt_session *session; /* owning session (NULL if standalone) */
 	uint8_t peer_id[20];
 
@@ -315,6 +318,117 @@ piece_length_for(struct mbt_torrent *t, uint32_t piece)
 		return rem ? (size_t)rem : (size_t)t->piece_length;
 	}
 	return (size_t)t->piece_length;
+}
+
+/* The file whose data starts piece, or NULL. Files with data start on piece edges. */
+static int
+piece_file(struct mbt_torrent *t, uint32_t piece)
+{
+	uint64_t start = (uint64_t)piece * t->piece_length;
+	int lo = 0, hi = t->file_count;
+
+	while (hi - lo > 1) {
+		int mid = lo + (hi - lo) / 2;
+
+		if (t->files[mid].offset <= start)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	while (lo > 0 && t->files[lo].length == 0 && t->files[lo].offset == start)
+		lo--;
+	for (; lo < t->file_count && t->files[lo].offset <= start; lo++) {
+		const struct mbt_file *f = &t->files[lo];
+
+		if (!f->pad && f->has_root && start < f->offset + f->length)
+			return lo;
+	}
+	return -1;
+}
+
+/*
+ * BEP 52: check a piece against its v2 hash. Returns 1 if it matches, 0 if
+ * not, or -1 with nothing to check against.
+ */
+static int
+piece_v2_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len)
+{
+	uint64_t start = (uint64_t)piece * t->piece_length;
+	size_t per_piece = t->piece_length / MERKLE_BLOCK, n;
+	const struct mbt_file *f;
+	const uint8_t *want;
+	uint8_t got[32];
+	int i;
+
+	if (!t->ih_v2 || (i = piece_file(t, piece)) < 0)
+		return -1;
+	f = &t->files[i];
+	n = f->offset + f->length - start < len ? (size_t)(f->offset + f->length - start) : len;
+	if (f->length <= t->piece_length) {
+		want = f->pieces_root;
+		if (merkle_data(buf, n, merkle_width((n + MERKLE_BLOCK - 1) / MERKLE_BLOCK), got) < 0)
+			return -1;
+	} else {
+		if (!t->file_layer || !t->file_layer[i])
+			return -1;
+		want = t->file_layer[i] + (start - f->offset) / t->piece_length * 32;
+		if (merkle_data(buf, n, per_piece, got) < 0)
+			return -1;
+	}
+	return memcmp(got, want, 32) == 0;
+}
+
+/*
+ * Take the BEP 52 piece layers of a .torrent file: a dict from a file's pieces
+ * root to its piece hashes. A layer must hash to its root.
+ */
+int
+torrent_set_piece_layers(struct mbt_torrent *t, const void *buf, size_t len)
+{
+	_cleanup_be_ struct mbt_be_value *be = NULL;
+	size_t per_piece = t->piece_length / MERKLE_BLOCK, total = 0;
+	uint8_t pad[32], got[32];
+	struct mbt_be_value *e;
+	uint8_t *p;
+
+	if (!t->ih_v2 || t->file_count == 0)
+		return -EINVAL;
+	if (mbt_be_value_parse(buf, len, &be) <= 0 || be->type != BE_DICTIONARY)
+		return -EINVAL;
+	/* Files with the same data share a root, so size the copy by file. */
+	for (int i = 0; i < t->file_count; i++)
+		if (!t->files[i].pad && t->files[i].has_root && t->files[i].length > t->piece_length)
+			total += (t->files[i].length + t->piece_length - 1) / t->piece_length * 32;
+	free(t->layers);
+	free(t->file_layer);
+	t->layers = malloc(total ? total : 1);
+	t->file_layer = calloc((size_t)t->file_count, sizeof(*t->file_layer));
+	if (!t->layers || !t->file_layer)
+		return -ENOMEM;
+	merkle_pad(per_piece, pad);
+	p = t->layers;
+	for (int i = 0; i < t->file_count; i++) {
+		const struct mbt_file *f = &t->files[i];
+		uint64_t count = (f->length + t->piece_length - 1) / t->piece_length;
+
+		if (f->pad || !f->has_root || f->length <= t->piece_length)
+			continue;
+		TAILQ_FOREACH(e, &be->listhead, next) {
+			if (e->key_len != 32 || memcmp(e->key, f->pieces_root, 32) != 0)
+				continue;
+			if (e->type != BE_STRING || e->string.len != count * 32 ||
+			    merkle_root(e->string.buf, count, merkle_width(count), pad, got) < 0 ||
+			    memcmp(got, f->pieces_root, 32) != 0) {
+				mbt_log_warn(MBT_LOG_TORRENT, "bad piece layer for %s", f->path);
+				return -EINVAL;
+			}
+			memcpy(p, e->string.buf, e->string.len);
+			t->file_layer[i] = p;
+			p += e->string.len;
+			break;
+		}
+	}
+	return 0;
 }
 
 /*
@@ -1177,6 +1291,8 @@ piece_store(struct mbt_torrent *t, uint32_t piece, const void *buf, size_t len,
 	SHA1Update(&ctx, buf, len);
 	SHA1Final(digest, &ctx);
 	if (memcmp(digest, piece_hash(t, piece), 20) != 0)
+		return PIECE_BAD_HASH;
+	if (piece_v2_check(t, piece, buf, len) == 0)
 		return PIECE_BAD_HASH;
 
 	pi = piece_info_find(t, piece);
@@ -2504,6 +2620,8 @@ mbt_torrent_free(struct mbt_torrent *t)
 			free(t->files[i].path);
 		free(t->files);
 	}
+	free(t->layers);
+	free(t->file_layer);
 	free(t->data_dir);
 	mbt_infohash_unref(t->ih);
 	mbt_infohash_unrefp(&t->ih_v2);
@@ -2544,6 +2662,10 @@ metadata_files_free(struct mbt_torrent *t)
 	t->file_count = 0;
 	t->has_pad = 0;
 	t->total_length = 0;
+	free(t->layers);
+	free(t->file_layer);
+	t->layers = NULL;
+	t->file_layer = NULL;
 }
 
 /* Open storage and start a verify of data already there. */
