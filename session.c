@@ -2881,6 +2881,8 @@ mbt_session_add_torrent_buf(struct mbt_session *s, const void *data, size_t len,
 	rv = mbt_torrent_set_metadata(t, raw, raw_len);
 	if (rv >= 0 && (raw = mbt_metainfo_piece_layers(mi, &raw_len)) != NULL)
 		rv = torrent_set_piece_layers(t, raw, raw_len);
+	if (rv >= 0)
+		rv = torrent_fetch_layers(t);
 	if (rv < 0) {
 		if (!existed)
 			mbt_session_remove_torrent(s, ih);

@@ -45,6 +45,11 @@ void mbt_dht_input(struct mbt_dht *d, const void *buf, size_t len,
 #define BT_REJECT          16
 #define BT_ALLOWED_FAST    17
 
+/* BEP 52 */
+#define BT_HASH_REQUEST    21
+#define BT_HASHES          22
+#define BT_HASH_REJECT     23
+
 /* Handshake reserved byte flags */
 #define RESERVED_DHT       0x01  /* ext[7] bit 0 */
 #define RESERVED_FAST      0x04  /* ext[7] bit 2 */
@@ -95,6 +100,8 @@ struct mbt_infohash *torrent_swarm_v2(struct mbt_torrent *t);
 int torrent_set_v2(struct mbt_torrent *t, const uint8_t sha256[32]);
 /* The encoded "piece layers" dict of a .torrent file. */
 int torrent_set_piece_layers(struct mbt_torrent *t, const void *buf, size_t len);
+/* A v2-only torrent: ask peers for the piece layers it lacks. */
+int torrent_fetch_layers(struct mbt_torrent *t);
 struct mbt_conn;
 int torrent_add_peer_incoming_ih(struct mbt_torrent *t, struct mbt_conn *conn,
                                  const uint8_t ext[8], const uint8_t their_id[20],

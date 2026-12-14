@@ -4,6 +4,9 @@
 .Os
 .Sh NAME
 .Nm mbt_peer_send_reject ,
+.Nm mbt_peer_send_hash_request ,
+.Nm mbt_peer_send_hashes ,
+.Nm mbt_peer_send_hash_reject ,
 .Nm mbt_peer_new ,
 .Nm mbt_peer_new_incoming ,
 .Nm mbt_peer_free ,
@@ -70,6 +73,12 @@
 .Fn mbt_peer_send_cancel "struct mbt_peer *p" "uint32_t piece" "uint32_t offset" "uint32_t length"
 .Ft int
 .Fn mbt_peer_send_have "struct mbt_peer *p" "uint32_t piece"
+.Ft int
+.Fn mbt_peer_send_hash_request "struct mbt_peer *p" "const struct mbt_hash_req *req"
+.Ft int
+.Fn mbt_peer_send_hashes "struct mbt_peer *p" "const struct mbt_hash_req *req" "const uint8_t *hashes" "size_t n"
+.Ft int
+.Fn mbt_peer_send_hash_reject "struct mbt_peer *p" "const struct mbt_hash_req *req"
 .Ft int
 .Fn mbt_peer_send_port "struct mbt_peer *p" "uint16_t port"
 .Ft int
@@ -214,6 +223,24 @@ return 0 on success or a negative errno value on failure.
 .Fn mbt_peer_send_reject
 refuses a request, as BEP 6 says.
 It does nothing for a peer without the fast extension.
+.Pp
+The BEP 52 hash messages carry a
+.Vt struct mbt_hash_req :
+a file's pieces root, the base layer, the index and length of the
+hashes in that layer, and the number of proof layers.
+.Fn mbt_peer_send_hashes
+sends
+.Fa n
+hashes of 32 bytes: the base layer hashes, then the uncle hashes.
+The callbacks
+.Fa on_hash_request ,
+.Fa on_hashes
+and
+.Fa on_hash_reject
+receive them.
+With no
+.Fa on_hash_request
+callback, a request gets a hash reject.
 .Sh SEE ALSO
 .Xr mbt_session 3 ,
 .Xr mbt_torrent 3 ,

@@ -159,9 +159,14 @@ next:
 		p = *end ? end + 1 : end;
 	}
 
-	/* Must have a v1 infohash. A v2-only magnet is not supported. */
+	/* A v2-only magnet: the swarm uses the first 20 bytes of the v2 hash. */
+	if (out->infohash_hex[0] == '\0' && out->infohash_v2_hex[0]) {
+		memcpy(out->infohash_hex, out->infohash_v2_hex, 40);
+		out->infohash_hex[40] = '\0';
+		out->infohash_type = MBT_INFOHASH_SHA1;
+	}
 	if (out->infohash_hex[0] == '\0')
-		return out->infohash_v2_hex[0] ? -ENOTSUP : -EINVAL;
+		return -EINVAL;
 
 	return 0;
 }

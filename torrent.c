@@ -10,7 +10,9 @@
 #include <errno.h>
 #include <time.h>
 #include <netinet/in.h>
+#include <sys/types.h>
 #include <sha1.h>
+#include <sha2.h>
 #include <stdint.h>
 
 #include "mbt/log.h"
@@ -81,6 +83,19 @@ struct piece_info {
 
 enum { PIECE_TABLE_BUCKETS = 128 };
 
+/* BEP 52: a file's piece layer, fetched from peers in chunks. */
+struct layer_fetch {
+	uint8_t *buf;                  /* count hashes, in t->layers */
+	uint32_t count;                /* pieces in the file */
+	uint32_t width;                /* count, rounded up to a power of two */
+	uint32_t chunk;                /* hashes per request */
+	uint32_t nchunks, ngot;
+	uint8_t *got;                  /* [nchunks] */
+	struct torrent_peer *peer;     /* asked, and not answered yet */
+};
+
+#define LAYER_CHUNK_MAX 512        /* BEP 52: a request should ask for no more */
+
 struct piece_entry {
 	uint16_t avail;
 	uint8_t in_bucket;
@@ -125,6 +140,9 @@ struct mbt_torrent {
 	int v2_only;                   /* BEP 52 with no v1 piece hashes */
 	uint8_t *layers;               /* BEP 52 piece layers of all files */
 	const uint8_t **file_layer;    /* [file_count]: a file's piece hashes, or NULL */
+	struct layer_fetch **fetch;    /* [file_count]: a layer that peers send, or NULL */
+	int fetch_left;                /* layers still to fetch */
+	struct mbt_bitmap *parked;     /* pieces held off the picker until their layer comes */
 	struct mbt_session *session; /* owning session (NULL if standalone) */
 	uint8_t peer_id[20];
 
@@ -279,6 +297,7 @@ static void torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp);
 enum { PIECE_STORED = 0, PIECE_BAD_HASH = 1 };
 static void torrent_peer_writecb(struct mbt_conn *c, void *arg);
 static void torrent_drive_all_peers(struct mbt_torrent *t);
+static struct torrent_peer *find_torrent_peer(struct mbt_torrent *t, struct mbt_peer *p);
 static void torrent_ratelimit_retry(struct mbt_ev_timer *timer, void *arg);
 static void torrent_request_metadata(struct mbt_torrent *t, struct torrent_peer *tp);
 
@@ -625,6 +644,305 @@ bucket_piece_complete(struct mbt_torrent *t, uint32_t piece)
 
 static void verify_tick(struct mbt_ev_timer *timer, void *arg);
 static int seed_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len);
+static void torrent_drive_all_peers(struct mbt_torrent *t);
+
+/* --- BEP 52 piece layers from peers --- */
+
+/* Known by the v2 hash: the infohash is the first 20 bytes of it. */
+static int
+torrent_id_is_v2(struct mbt_torrent *t)
+{
+	return t->ih_v2 && memcmp(t->ih->hash_sha1, t->ih_v2->hash_sha256, 20) == 0;
+}
+
+static unsigned
+log2u(uint64_t v)
+{
+	unsigned n = 0;
+
+	while (v > 1) {
+		v >>= 1;
+		n++;
+	}
+	return n;
+}
+
+/* A piece can be checked: v1, a file root, or a piece layer. */
+static int
+piece_verifiable(struct mbt_torrent *t, uint32_t piece)
+{
+	int i;
+
+	if (!t->v2_only)
+		return 1;
+	if ((i = piece_file(t, piece)) < 0)
+		return 0;
+	return t->files[i].length <= t->piece_length || (t->file_layer && t->file_layer[i]);
+}
+
+static void
+piece_park(struct mbt_torrent *t, uint32_t piece)
+{
+	if (!t->parked && mbt_bitmap_new_bits(&t->parked, t->piece_count) < 0)
+		return;
+	mbt_bitmap_set(t->parked, piece);
+	bucket_piece_complete(t, piece);
+}
+
+static void
+layers_fetch_free(struct mbt_torrent *t)
+{
+	for (int i = 0; t->fetch && i < t->file_count; i++) {
+		if (t->fetch[i])
+			free(t->fetch[i]->got);
+		free(t->fetch[i]);
+	}
+	free(t->fetch);
+	t->fetch = NULL;
+	t->fetch_left = 0;
+	mbt_bitmap_unrefp(&t->parked);
+}
+
+/* A v2-only torrent from a magnet: ask peers for each layer it lacks. */
+static int
+layers_fetch_start(struct mbt_torrent *t)
+{
+	size_t total = 0, off = 0;
+
+	for (int i = 0; i < t->file_count; i++)
+		if (t->files[i].has_root && t->files[i].length > t->piece_length &&
+		    !(t->file_layer && t->file_layer[i]))
+			total += (t->files[i].length + t->piece_length - 1) / t->piece_length * 32;
+	if (total == 0)
+		return 0;
+	if (t->file_layer && t->layers)
+		return 0;   /* some layers came with the .torrent file */
+	free(t->layers);
+	free(t->file_layer);
+	t->layers = malloc(total);
+	t->file_layer = calloc((size_t)t->file_count, sizeof(*t->file_layer));
+	t->fetch = calloc((size_t)t->file_count, sizeof(*t->fetch));
+	if (!t->layers || !t->file_layer || !t->fetch)
+		return -ENOMEM;
+	for (int i = 0; i < t->file_count; i++) {
+		const struct mbt_file *f = &t->files[i];
+		struct layer_fetch *lf;
+
+		if (!f->has_root || f->length <= t->piece_length)
+			continue;
+		if ((lf = calloc(1, sizeof(*lf))) == NULL)
+			return -ENOMEM;
+		t->fetch[i] = lf;
+		lf->count = (uint32_t)((f->length + t->piece_length - 1) / t->piece_length);
+		lf->width = (uint32_t)merkle_width(lf->count);
+		lf->chunk = lf->width < LAYER_CHUNK_MAX ? lf->width : LAYER_CHUNK_MAX;
+		lf->nchunks = lf->width / lf->chunk;
+		lf->buf = t->layers + off;
+		off += (size_t)lf->count * 32;
+		if ((lf->got = calloc(lf->nchunks, 1)) == NULL)
+			return -ENOMEM;
+		t->fetch_left++;
+	}
+	mbt_log_info(MBT_LOG_TORRENT, "fetching %d piece layers from peers", t->fetch_left);
+	return 0;
+}
+
+int
+torrent_fetch_layers(struct mbt_torrent *t)
+{
+	return t->v2_only ? layers_fetch_start(t) : 0;
+}
+
+/* Send the missing chunks of each unasked layer to tp. */
+static void
+layers_request(struct mbt_torrent *t, struct torrent_peer *tp)
+{
+	uint32_t base = log2u(t->piece_length / MERKLE_BLOCK);
+
+	for (int i = 0; i < t->file_count; i++) {
+		struct layer_fetch *lf = t->fetch ? t->fetch[i] : NULL;
+
+		if (!lf || lf->peer || lf->ngot == lf->nchunks)
+			continue;
+		for (uint32_t c = 0; c < lf->nchunks; c++) {
+			struct mbt_hash_req req = {
+				.base = base,
+				.index = c * lf->chunk,
+				.length = lf->chunk,
+				.proof = log2u(lf->width) - 1,
+			};
+
+			if (lf->got[c])
+				continue;
+			memcpy(req.root, t->files[i].pieces_root, 32);
+			if (mbt_peer_send_hash_request(tp->peer, &req) < 0)
+				return;
+			lf->peer = tp;
+		}
+	}
+}
+
+static void
+layers_peer_gone(struct mbt_torrent *t, struct torrent_peer *tp)
+{
+	for (int i = 0; t->fetch && i < t->file_count; i++)
+		if (t->fetch[i] && t->fetch[i]->peer == tp)
+			t->fetch[i]->peer = NULL;
+}
+
+static int
+layer_file(struct mbt_torrent *t, const uint8_t root[32])
+{
+	for (int i = 0; i < t->file_count; i++)
+		if (t->files[i].has_root && memcmp(t->files[i].pieces_root, root, 32) == 0)
+			return i;
+	return -1;
+}
+
+/* The node at level k (0 is the piece layer) and index idx of a file's tree. */
+static int
+layer_node(struct mbt_torrent *t, const uint8_t *layer, uint32_t count, unsigned k,
+           uint64_t idx, const uint8_t pad[32], uint8_t out[32])
+{
+	uint64_t start = idx << k;
+
+	if (start >= count) {
+		memcpy(out, pad, 32);
+		for (unsigned i = 0; i < k; i++) {
+			SHA2_CTX c;
+
+			SHA256Init(&c);
+			SHA256Update(&c, out, 32);
+			SHA256Update(&c, out, 32);
+			SHA256Final(out, &c);
+		}
+		return 0;
+	}
+	(void)t;
+	return merkle_root(layer + start * 32, count - start < (1ULL << k) ? count - start : (1ULL << k),
+	                   (size_t)1 << k, pad, out);
+}
+
+/* BEP 52: answer from a piece layer we hold; reject anything else. */
+static void
+on_hash_request(struct mbt_peer *p, const struct mbt_hash_req *req, void *arg)
+{
+	struct mbt_torrent *t = arg;
+	uint32_t per_piece = t->piece_length / MERKLE_BLOCK, count, width;
+	unsigned h, levels, nu;
+	uint8_t pad[32], *out;
+	int i = layer_file(t, req->root);
+
+	if (i < 0 || !t->file_layer || !t->file_layer[i] || req->base != log2u(per_piece) ||
+	    req->length < 2 || req->length > LAYER_CHUNK_MAX ||
+	    (req->length & (req->length - 1)) != 0 || req->index % req->length != 0)
+		goto reject;
+	count = (uint32_t)((t->files[i].length + t->piece_length - 1) / t->piece_length);
+	width = (uint32_t)merkle_width(count);
+	if (req->length > width || req->index >= width)
+		goto reject;
+	h = log2u(req->length);
+	levels = log2u(width);
+	nu = req->proof + 1 > h ? req->proof + 1 - h : 0;
+	if (nu > levels - h)
+		nu = levels - h;
+	if ((out = malloc(((size_t)req->length + nu) * 32)) == NULL)
+		goto reject;
+	merkle_pad(per_piece, pad);
+	for (uint32_t j = 0; j < req->length; j++) {
+		uint64_t n = (uint64_t)req->index + j;
+
+		memcpy(out + (size_t)j * 32, n < count ? t->file_layer[i] + n * 32 : pad, 32);
+	}
+	for (unsigned k = 0; k < nu; k++) {
+		uint64_t sib = ((uint64_t)req->index >> (h + k)) ^ 1;
+
+		if (layer_node(t, t->file_layer[i], count, h + k, sib, pad,
+		               out + ((size_t)req->length + k) * 32) < 0) {
+			free(out);
+			goto reject;
+		}
+	}
+	mbt_peer_send_hashes(p, req, out, req->length + nu);
+	free(out);
+	return;
+reject:
+	mbt_peer_send_hash_reject(p, req);
+}
+
+static void
+layers_done(struct mbt_torrent *t, int i)
+{
+	struct layer_fetch *lf = t->fetch[i];
+	uint64_t first = t->files[i].offset / t->piece_length;
+
+	t->file_layer[i] = lf->buf;
+	lf->peer = NULL;
+	t->fetch_left--;
+	mbt_log_info(MBT_LOG_TORRENT, "piece layer of %s: %u hashes", t->files[i].path, lf->count);
+	for (uint32_t j = 0; j < lf->count; j++)
+		if (t->parked && mbt_bitmap_isset(t->parked, first + j) > 0)
+			bucket_reinsert(t, (uint32_t)(first + j));
+	torrent_webseed_drive(t);
+}
+
+/* Check a chunk of a layer against the file root, with the uncle hashes. */
+static void
+on_hashes(struct mbt_peer *p, const struct mbt_hash_req *req, const uint8_t *hashes,
+          size_t n, void *arg)
+{
+	struct mbt_torrent *t = arg;
+	struct torrent_peer *tp = find_torrent_peer(t, p);
+	int i = layer_file(t, req->root);
+	struct layer_fetch *lf = i >= 0 && t->fetch ? t->fetch[i] : NULL;
+	uint8_t node[32];
+	uint64_t pos;
+	uint32_t c;
+
+	if (!lf || lf->ngot == lf->nchunks || req->length != lf->chunk ||
+	    req->index % lf->chunk != 0 || (c = req->index / lf->chunk) >= lf->nchunks ||
+	    lf->got[c])
+		return;
+	if (n != lf->chunk + log2u(lf->width) - log2u(lf->chunk) ||
+	    merkle_root(hashes, lf->chunk, lf->chunk, hashes, node) < 0)
+		goto bad;
+	pos = req->index / lf->chunk;
+	for (size_t u = lf->chunk; u < n; u++, pos >>= 1) {
+		SHA2_CTX ctx;
+
+		SHA256Init(&ctx);
+		SHA256Update(&ctx, pos & 1 ? hashes + u * 32 : node, 32);
+		SHA256Update(&ctx, pos & 1 ? node : hashes + u * 32, 32);
+		SHA256Final(node, &ctx);
+	}
+	if (memcmp(node, t->files[i].pieces_root, 32) != 0)
+		goto bad;
+	memcpy(lf->buf + (size_t)req->index * 32, hashes,
+	       (size_t)(req->index + lf->chunk <= lf->count ? lf->chunk : lf->count - req->index) * 32);
+	lf->got[c] = 1;
+	if (++lf->ngot == lf->nchunks) {
+		layers_done(t, i);
+		torrent_drive_all_peers(t);
+	}
+	return;
+bad:
+	mbt_log_debug(MBT_LOG_TORRENT, "%s:%hu: bad hashes for %s", mbt_peer_addr(p),
+	              mbt_peer_conn_port(p), t->files[i].path);
+	if (tp)
+		tp->failures += 3;
+	lf->peer = NULL;
+}
+
+static void
+on_hash_reject(struct mbt_peer *p, const struct mbt_hash_req *req, void *arg)
+{
+	struct mbt_torrent *t = arg;
+	int i = layer_file(t, req->root);
+
+	(void)p;
+	if (i >= 0 && t->fetch && t->fetch[i])
+		t->fetch[i]->peer = NULL;
+}
 
 static void
 verify_complete(struct mbt_torrent *t)
@@ -1622,7 +1940,8 @@ int
 torrent_webseed_pick(struct mbt_torrent *t)
 {
 	for (uint32_t i = 0; i < t->piece_count; i++)
-		if (mbt_bitmap_isset(t->have, i) <= 0 && !piece_info_find(t, i))
+		if (mbt_bitmap_isset(t->have, i) <= 0 && !piece_info_find(t, i) &&
+		    piece_verifiable(t, i))
 			return (int)i;
 	return -1;
 }
@@ -1846,6 +2165,17 @@ on_metadata(struct mbt_peer *p, int piece, const void *data, size_t len, void *a
 		SHA1Update(&ctx, t->metadata, t->metadata_len);
 		SHA1Final(digest, &ctx);
 
+		/* A torrent known by its v2 hash checks the SHA-256 of the info. */
+		if (torrent_id_is_v2(t)) {
+			SHA2_CTX c2;
+			uint8_t d2[32];
+
+			SHA256Init(&c2);
+			SHA256Update(&c2, t->metadata, t->metadata_len);
+			SHA256Final(d2, &c2);
+			memcpy(digest, memcmp(d2, t->ih_v2->hash_sha256, 32) == 0 ? t->ih->hash_sha1 : d2, 20);
+		}
+
 		/* Compare with our infohash */
 		if (memcmp(digest, t->ih->hash_sha1, 20) != 0) {
 			char got[41], want[41];
@@ -1867,6 +2197,10 @@ on_metadata(struct mbt_peer *p, int piece, const void *data, size_t len, void *a
 		int mrv = mbt_torrent_set_metadata(t, t->metadata, t->metadata_len);
 		if (mrv < 0) {
 			t->error = 0; /* set_metadata reports by return only */
+			torrent_fail(t, mrv);
+			return;
+		}
+		if (t->v2_only && (mrv = layers_fetch_start(t)) < 0) {
 			torrent_fail(t, mrv);
 			return;
 		}
@@ -2075,6 +2409,8 @@ on_error(struct mbt_peer *p, int err, void *arg)
 	struct mbt_torrent *t = arg;
 	struct torrent_peer *tp = find_torrent_peer(t, p);
 	if (!tp) return;
+
+	layers_peer_gone(t, tp);
 
 	/* MSE failed on a conn we dialed: use plaintext on the next dial. */
 	if (mbt_peer_mse_incomplete(p)) {
@@ -2354,6 +2690,9 @@ static struct mbt_peer_callbacks torrent_peer_cbs = {
 	.on_pex      = on_pex,
 	.on_port     = on_port,
 	.on_holepunch = on_holepunch,
+	.on_hash_request = on_hash_request,
+	.on_hashes = on_hashes,
+	.on_hash_reject = on_hash_reject,
 };
 
 /* --- Drive piece requests --- */
@@ -2373,6 +2712,8 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 		return;
 	if (!t->storage)
 		return;
+	if (t->fetch_left > 0 && t->piece_count > 0)
+		layers_request(t, tp);
 	if (t->piece_count == 0 || mbt_peer_choked(tp->peer) || t->verifying) {
 		mbt_log_debug(MBT_LOG_TORRENT, "drive_peer: skip (no_metadata=%d choked=%d verifying=%d)",
 		              t->piece_count == 0, mbt_peer_choked(tp->peer), t->verifying);
@@ -2410,6 +2751,8 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 	if (limit > max_pipeline)
 		limit = max_pipeline;
 
+	int parked_now = 0;
+
 	while (tp->outstanding < limit) {
 		/* Prefer continuing a piece this peer already owns */
 		int idx = -1;
@@ -2432,6 +2775,13 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 		/* If no existing piece, pick a new one */
 		if (idx < 0)
 			idx = t->picker(t, tp->peer, t->picker_ctx);
+		/* Hold off a piece with no hash to check it against yet. */
+		if (idx >= 0 && !piece_verifiable(t, (uint32_t)idx)) {
+			piece_park(t, (uint32_t)idx);
+			if (++parked_now > (int)t->piece_count)
+				break;
+			continue;
+		}
 		if (idx < 0) {
 			if (mbt_peer_bitfield(tp->peer))
 				mbt_log_debug(MBT_LOG_TORRENT, "drive_peer: picker returned -1 (have=%u/%u)",
@@ -2635,6 +2985,7 @@ mbt_torrent_free(struct mbt_torrent *t)
 			free(t->files[i].path);
 		free(t->files);
 	}
+	layers_fetch_free(t);
 	free(t->layers);
 	free(t->file_layer);
 	free(t->data_dir);
@@ -2678,6 +3029,7 @@ metadata_files_free(struct mbt_torrent *t)
 	t->has_pad = 0;
 	t->v2_only = 0;
 	t->total_length = 0;
+	layers_fetch_free(t);
 	free(t->layers);
 	free(t->file_layer);
 	t->layers = NULL;

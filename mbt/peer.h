@@ -55,6 +55,15 @@ enum mbt_pex_flags {
 };
 
 /* Events reported up to the torrent/owner */
+/* BEP 52: a hash request, and the header of hashes and hash reject. */
+struct mbt_hash_req {
+	uint8_t root[32];      /* pieces root of a file */
+	uint32_t base;         /* layers above the leaves: 0 for 16 KiB blocks */
+	uint32_t index;        /* first hash in the base layer; a multiple of length */
+	uint32_t length;       /* hashes from the base layer; a power of two, 2 or more */
+	uint32_t proof;        /* proof layers */
+};
+
 struct mbt_peer_callbacks {
 	/* Handshake complete — peer is now usable */
 	void (*on_active)(struct mbt_peer *p, void *arg);
@@ -103,6 +112,13 @@ struct mbt_peer_callbacks {
 	 * advertised the extension (others are dropped before this). */
 	void (*on_holepunch)(struct mbt_peer *p, const struct mbt_hp_msg *msg,
 	                     void *arg);
+
+	/* BEP 52: a hash request; answer with hashes or a hash reject. */
+	void (*on_hash_request)(struct mbt_peer *p, const struct mbt_hash_req *req, void *arg);
+	/* BEP 52: n hashes: the base layer hashes, then the uncle hashes. */
+	void (*on_hashes)(struct mbt_peer *p, const struct mbt_hash_req *req,
+	                  const uint8_t *hashes, size_t n, void *arg);
+	void (*on_hash_reject)(struct mbt_peer *p, const struct mbt_hash_req *req, void *arg);
 };
 
 /* Create peer from a connected mbt_conn (takes ownership of conn) */
@@ -153,6 +169,11 @@ MBT_API int mbt_peer_send_choke(struct mbt_peer *p, int choke);
 MBT_API int mbt_peer_send_request(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length);
 /* BEP 6: refuse a request. Does nothing for a peer without the fast extension. */
 MBT_API int mbt_peer_send_reject(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length);
+/* BEP 52 hash messages. hashes holds n hashes of 32 bytes. */
+MBT_API int mbt_peer_send_hash_request(struct mbt_peer *p, const struct mbt_hash_req *req);
+MBT_API int mbt_peer_send_hashes(struct mbt_peer *p, const struct mbt_hash_req *req,
+                                 const uint8_t *hashes, size_t n);
+MBT_API int mbt_peer_send_hash_reject(struct mbt_peer *p, const struct mbt_hash_req *req);
 MBT_API int mbt_peer_send_cancel(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length);
 MBT_API int mbt_peer_send_have(struct mbt_peer *p, uint32_t piece);
 MBT_API int mbt_peer_send_port(struct mbt_peer *p, uint16_t port);

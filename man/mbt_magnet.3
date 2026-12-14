@@ -27,8 +27,9 @@ A BEP 52
 .Dq urn:btmh:1220
 hash goes into
 .Fa infohash_v2_hex .
-A magnet with only a v2 hash returns
-.Er ENOTSUP .
+For a magnet with only a v2 hash,
+.Fa infohash_hex
+gets the first 20 bytes of it: the hash its swarm uses.
 .El
 .Bl -tag -width 12
 .It Fn mbt_magnet_free

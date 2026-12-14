@@ -493,6 +493,44 @@ peer_rx_message(struct mbt_peer *p)
 	return peer_rx_body(p, cmd);
 }
 
+/* BEP 52: hash request, hashes and hash reject share a 48-byte header. */
+static int
+peer_rx_hash(struct mbt_peer *p, uint8_t cmd)
+{
+	unsigned char hdr[48];
+	struct mbt_hash_req req;
+	unsigned char *rest;
+	size_t n;
+	int rv;
+
+	if ((rv = peer_take(p, hdr, sizeof(hdr))) < 0)
+		return rv;
+	memcpy(req.root, hdr, 32);
+	if ((rv = peer_unpack_u32s(hdr + 32, 12, &req.base, &req.index, &req.length)) < 0 ||
+	    (rv = peer_unpack_u32s(hdr + 44, 4, &req.proof, NULL, NULL)) < 0)
+		return rv;
+	if (cmd == BT_HASH_REQUEST) {
+		if (p->cb.on_hash_request)
+			p->cb.on_hash_request(p, &req, p->cb_arg);
+		else
+			mbt_peer_send_hash_reject(p, &req);
+	} else if (cmd == BT_HASH_REJECT) {
+		if (p->cb.on_hash_reject)
+			p->cb.on_hash_reject(p, &req, p->cb_arg);
+	} else {
+		if ((rv = peer_take_rest(p, &rest, &n)) < 0)
+			return rv;
+		if (n % 32 != 0) {
+			free(rest);
+			return -EPROTO;
+		}
+		if (p->cb.on_hashes)
+			p->cb.on_hashes(p, &req, rest, n / 32, p->cb_arg);
+		free(rest);
+	}
+	return 0;
+}
+
 /* Handle a message whose command byte is read. */
 static int
 peer_rx_body(struct mbt_peer *p, uint8_t cmd)
@@ -744,6 +782,12 @@ peer_rx_body(struct mbt_peer *p, uint8_t cmd)
 			if ((rv = peer_take(p, af, 4)) < 0)
 				return rv;
 			/* Store or just log — for now ignore (we still request normally) */
+			break;
+		}
+
+		if (cmd == BT_HASH_REQUEST || cmd == BT_HASHES || cmd == BT_HASH_REJECT) {
+			if ((rv = peer_rx_hash(p, cmd)) < 0)
+				return rv;
 			break;
 		}
 
@@ -1306,6 +1350,52 @@ mbt_peer_send_reject(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32
 	mbt_pack_u32(&pk, offset);
 	mbt_pack_u32(&pk, length);
 	return peer_write_packed(p, &pk);
+}
+
+static int
+peer_send_hash_msg(struct mbt_peer *p, uint8_t cmd, const struct mbt_hash_req *req,
+                   const uint8_t *hashes, size_t n)
+{
+	size_t len = 1 + 48 + n * 32;
+	unsigned char *buf;
+	struct mbt_packer pk;
+	int rv;
+
+	if (p->state != MBT_PEER_ACTIVE)
+		return -ENOTCONN;
+	if (n > 1024 || (buf = malloc(len)) == NULL)
+		return -ENOMEM;
+	mbt_pack_init(&pk, buf, len);
+	mbt_pack_u8(&pk, cmd);
+	mbt_pack_mem(&pk, req->root, 32);
+	mbt_pack_u32(&pk, req->base);
+	mbt_pack_u32(&pk, req->index);
+	mbt_pack_u32(&pk, req->length);
+	mbt_pack_u32(&pk, req->proof);
+	if (n > 0)
+		mbt_pack_mem(&pk, hashes, n * 32);
+	rv = peer_write_packed(p, &pk);
+	free(buf);
+	return rv;
+}
+
+int
+mbt_peer_send_hash_request(struct mbt_peer *p, const struct mbt_hash_req *req)
+{
+	return peer_send_hash_msg(p, BT_HASH_REQUEST, req, NULL, 0);
+}
+
+int
+mbt_peer_send_hashes(struct mbt_peer *p, const struct mbt_hash_req *req,
+                     const uint8_t *hashes, size_t n)
+{
+	return peer_send_hash_msg(p, BT_HASHES, req, hashes, n);
+}
+
+int
+mbt_peer_send_hash_reject(struct mbt_peer *p, const struct mbt_hash_req *req)
+{
+	return peer_send_hash_msg(p, BT_HASH_REJECT, req, NULL, 0);
 }
 
 int

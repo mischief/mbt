@@ -209,6 +209,10 @@ A v2-only torrent has only v2 hashes, and its swarm uses the first 20
 bytes of the v2 hash as its infohash.
 A piece in a file larger than one piece passes only with the file's
 piece layer.
+When a v2-only torrent lacks a layer, as from a magnet, it asks peers
+for it with BEP 52 hash requests and checks it against the file root.
+It asks for no piece of that file until the layer comes.
+The torrent answers hash requests for the piece layers it has.
 .Fn mbt_torrent_bytes_downloaded
 returns the total number of bytes received from peers since the torrent was added.
 .Fn mbt_torrent_bytes_by_source

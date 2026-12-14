@@ -202,14 +202,41 @@ main(void)
 	mbt_storage_memory_destroy(lm);
 	free(enc);
 
-	/* With no piece layers, only the small file's piece has a hash to match. */
-	make_torrent(0, &enc, &enc_len);
-	seed = new_session(sm);
-	assert(mbt_session_add_torrent_buf(seed, enc, enc_len, NULL, &st) == 0);
-	test_wait_verified(ev, st);
-	printf("v2_only: no layers: have %u of %u\n", mbt_torrent_have_count(st), PIECES);
-	assert(mbt_torrent_have_count(st) == 1 && mbt_torrent_has_piece(st, PIECES - 1));
-	mbt_session_free(seed);
+	/*
+	 * With no piece layers, only the small file's piece has a hash to match.
+	 * A leecher with such a file asks a seed that has the layers for them.
+	 */
+	{
+		unsigned char *full;
+		size_t full_len;
+
+		make_torrent(1, &full, &full_len);
+		make_torrent(0, &enc, &enc_len);
+		seed = new_session(sm);
+		assert(mbt_session_add_torrent_buf(seed, enc, enc_len, NULL, &st) == 0);
+		test_wait_verified(ev, st);
+		printf("v2_only: no layers: have %u of %u\n", mbt_torrent_have_count(st), PIECES);
+		assert(mbt_torrent_have_count(st) == 1 && mbt_torrent_has_piece(st, PIECES - 1));
+		mbt_session_free(seed);
+
+		lm = mbt_storage_memory_new();
+		seed = new_session(sm);
+		leech = new_session(lm);
+		assert(mbt_session_add_torrent_buf(seed, full, full_len, NULL, &st) == 0);
+		test_wait_verified(ev, st);
+		assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, &lt) == 0);
+		test_wait_verified(ev, lt);
+		assert(mbt_session_add_peer(leech, mbt_torrent_infohash(lt), "127.0.0.1",
+		                            mbt_session_listen_port(seed), MBT_SOURCE_MANUAL, 0) == 0);
+		for (int i = 0; i < WAIT_STEPS && !mbt_torrent_complete(lt); i++)
+			mbt_ev_step(ev, 10);
+		assert(mbt_torrent_complete(lt));
+		assert(memcmp(mbt_storage_memory_data(lm), big, BIG_LEN) == 0);
+		mbt_session_free(leech);
+		mbt_session_free(seed);
+		mbt_storage_memory_destroy(lm);
+		free(full);
+	}
 	mbt_storage_memory_destroy(sm);
 	free(enc);
 

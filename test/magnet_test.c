@@ -140,10 +140,14 @@ test_btmh(void)
 	assert(m.infohash_v2_hex[0] == '\0');
 	mbt_magnet_free(&m);
 
-	/* v2 only, a short hash, and a hash that is not SHA-256 */
+	/* v2 only: the v1 field holds the first 20 bytes of the v2 hash. */
 	assert(mbt_magnet_parse("magnet:?xt=urn:btmh:1220d32a8c1e6387e894af6f1edea849b007500cd690e549a847f52abc1355b2df98",
-	    &m) == -ENOTSUP);
+	    &m) == 0);
+	assert(strcmp(m.infohash_hex, "D32A8C1E6387E894AF6F1EDEA849B007500CD690") == 0);
+	assert(strcasecmp(m.infohash_v2_hex, v2) == 0);
 	mbt_magnet_free(&m);
+
+	/* A short hash, and a hash that is not SHA-256 */
 	assert(mbt_magnet_parse("magnet:?xt=urn:btih:d43217e5af66216a8e48ce8c10d05fd9d2aa1909"
 	    "&xt=urn:btmh:1220d32a", &m) == -EINVAL);
 	mbt_magnet_free(&m);
