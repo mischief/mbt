@@ -204,6 +204,11 @@ of the .torrent file, and a layer that does not hash to the file's root
 fails the add with
 .Er EINVAL .
 With no layer for a file, its pieces get only the v1 check.
+.Pp
+A v2-only torrent has only v2 hashes, and its swarm uses the first 20
+bytes of the v2 hash as its infohash.
+A piece in a file larger than one piece passes only with the file's
+piece layer.
 .Fn mbt_torrent_bytes_downloaded
 returns the total number of bytes received from peers since the torrent was added.
 .Fn mbt_torrent_bytes_by_source

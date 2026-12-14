@@ -65,7 +65,10 @@ piece_root(const uint8_t *p, size_t len, uint8_t out[32])
 /*
  * A single-file hybrid torrent. v1 hashes come from data, v2 hashes from
  * v2data. bad_layer breaks the piece layer so it does not match the root.
+ * no_layers leaves the piece layers out; the infohash stays the same.
  */
+static int no_layers;
+
 static void
 make_torrent(const uint8_t *v2data, int bad_layer, unsigned char **out, size_t *out_len)
 {
@@ -120,7 +123,8 @@ make_torrent(const uint8_t *v2data, int bad_layer, unsigned char **out, size_t *
 	}
 	assert(mbt_be_dict_new(&root) == 0);
 	assert(mbt_be_dict_append(root, "info", info) == 0);
-	assert(mbt_be_dict_append(root, "piece layers", layers) == 0);
+	if (!no_layers)
+		assert(mbt_be_dict_append(root, "piece layers", layers) == 0);
 	assert(mbt_be_value_encode(root, out, out_len) == 0);
 	mbt_be_unref(leaf);
 	mbt_be_unref(file);
@@ -143,6 +147,9 @@ new_session(struct mbt_storage_memory *m)
 }
 
 /* A seed with data and a leecher. Returns whether the leecher finished. */
+static unsigned char *seed_enc;
+static size_t seed_enc_len;
+
 static int
 run(const unsigned char *enc, size_t enc_len, struct mbt_storage_memory **lm_out,
     struct mbt_torrent **lt_out, struct mbt_session **sessions, int steps)
@@ -156,7 +163,11 @@ run(const unsigned char *enc, size_t enc_len, struct mbt_storage_memory **lm_out
 	struct mbt_torrent *st, *lt;
 
 	assert(mbt_storage_memory_put_file(sm, 0, data, tlen) == 0);
-	assert(mbt_session_add_torrent_buf(seed, enc, enc_len, NULL, &st) == 0);
+	/* The seed takes seed_enc when set: the same torrent, other layers. */
+	if (seed_enc)
+		assert(mbt_session_add_torrent_buf(seed, seed_enc, seed_enc_len, NULL, &st) == 0);
+	else
+		assert(mbt_session_add_torrent_buf(seed, enc, enc_len, NULL, &st) == 0);
 	test_wait_verified(ev, st);
 	assert(mbt_torrent_complete(st));
 	assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, &lt) == 0);
@@ -196,11 +207,19 @@ main(void)
 	mbt_storage_memory_destroy(sm);
 	free(enc);
 
-	/* The v2 hash of one piece is for other data: that piece never passes. */
+	/*
+	 * The v2 hash of one piece is for other data: that piece never passes.
+	 * The seed has no piece layers, so it checks only v1 and serves it.
+	 */
 	memcpy(lie, data, LEN);
 	lie[LIE_PIECE * PLEN + 7] ^= 0xff;
+	no_layers = 1;
+	make_torrent(lie, 0, &seed_enc, &seed_enc_len);
+	no_layers = 0;
 	make_torrent(lie, 0, &enc, &enc_len);
 	assert(!run(enc, enc_len, &lm, &lt, sessions, STALL_STEPS));
+	free(seed_enc);
+	seed_enc = NULL;
 	printf("v2_verify: lie: have %u of %u\n", mbt_torrent_have_count(lt), PIECES);
 	assert(mbt_torrent_have_count(lt) == PIECES - 1);
 	assert(!mbt_torrent_has_piece(lt, LIE_PIECE));

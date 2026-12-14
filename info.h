@@ -19,6 +19,7 @@ struct mbt_info {
 	int file_count;
 	int has_pad;            /* a BEP 47 pad file exists */
 	int meta_version;       /* 2 for BEP 52, else 1 */
+	int v2_only;            /* BEP 52 with no v1 pieces: pieces_off is 0 */
 	uint8_t sha256[32];     /* BEP 52 infohash, when meta_version is 2 */
 };
 

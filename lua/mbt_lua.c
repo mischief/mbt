@@ -3290,6 +3290,8 @@ l_metainfo(lua_State *L)
 	SET_STR("infohash", mbt_metainfo_infohash_hex(mi));
 	SET_STR("infohash_v2", mbt_metainfo_infohash_v2_hex(mi));
 	SET_INT("meta_version", mbt_metainfo_meta_version(mi));
+	lua_pushboolean(L, mbt_metainfo_v2_only(mi));
+	lua_setfield(L, -2, "v2_only");
 	SET_STR("comment", mbt_metainfo_comment(mi));
 	SET_INT("piece_count", mbt_metainfo_piece_count(mi));
 	SET_INT("piece_length", mbt_metainfo_piece_length(mi));

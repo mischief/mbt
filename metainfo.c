@@ -61,6 +61,7 @@ struct mbt_metainfo {
 
 	/* BEP 52 */
 	int meta_version;
+	int v2_only;
 	struct mbt_infohash *ih_v2;
 	char infohash_v2_hex[65];
 	uint8_t *piece_layers;  /* the encoded "piece layers" value, kept for encode */
@@ -173,14 +174,17 @@ mbt_metainfo_parse(struct mbt_metainfo **out, const void *data, size_t len)
 		mbt_metainfo_free(mi);
 		return rv;
 	}
-	mi->pieces = malloc((size_t)in.piece_count * 20);
-	if (!mi->pieces) {
-		info_clear(&in);
-		mbt_be_unref(be);
-		mbt_metainfo_free(mi);
-		return -ENOMEM;
+	/* A v2-only torrent has no v1 piece hashes. */
+	if (!in.v2_only) {
+		mi->pieces = malloc((size_t)in.piece_count * 20);
+		if (!mi->pieces) {
+			info_clear(&in);
+			mbt_be_unref(be);
+			mbt_metainfo_free(mi);
+			return -ENOMEM;
+		}
+		memcpy(mi->pieces, mi->raw_info + in.pieces_off, (size_t)in.piece_count * 20);
 	}
-	memcpy(mi->pieces, mi->raw_info + in.pieces_off, (size_t)in.piece_count * 20);
 	mi->name = in.name;
 	mi->piece_length = in.piece_length;
 	mi->piece_count = in.piece_count;
@@ -196,6 +200,19 @@ mbt_metainfo_parse(struct mbt_metainfo **out, const void *data, size_t len)
 			mbt_metainfo_free(mi);
 			return rv;
 		}
+	}
+	/* A v2-only swarm goes by the first 20 bytes of the v2 hash. */
+	if (in.v2_only) {
+		memcpy(mi->infohash_hex, mi->infohash_v2_hex, 40);
+		mi->infohash_hex[40] = '\0';
+		mbt_infohash_unref(mi->ih);
+		if ((rv = mbt_infohash_new(&mi->ih, MBT_INFOHASH_SHA1, mi->infohash_hex)) < 0) {
+			mi->ih = NULL;
+			mbt_be_unref(be);
+			mbt_metainfo_free(mi);
+			return rv;
+		}
+		mi->v2_only = 1;
 	}
 
 	/* BEP 52: kept as bytes, so encode writes them back. */
@@ -329,6 +346,7 @@ mbt_metainfo_set_content(struct mbt_metainfo *mi, const char *path, uint32_t pie
 	mi->ih_v2 = NULL;
 	mi->infohash_v2_hex[0] = '\0';
 	mi->meta_version = 1;
+	mi->v2_only = 0;
 	free(mi->pieces);
 	mi->pieces = NULL;
 	for (int i = 0; i < mi->file_count; i++)
@@ -494,6 +512,7 @@ uint16_t mbt_metainfo_node_port(struct mbt_metainfo *mi, int idx) {
 const void *mbt_metainfo_raw_info(struct mbt_metainfo *mi, size_t *len) { if (len) *len = mi->raw_info_len; return mi->raw_info; }
 const char *mbt_metainfo_infohash_hex(struct mbt_metainfo *mi) { return mi->infohash_hex; }
 int mbt_metainfo_meta_version(struct mbt_metainfo *mi) { return mi->meta_version == 2 ? 2 : 1; }
+int mbt_metainfo_v2_only(struct mbt_metainfo *mi) { return mi->v2_only; }
 const void *mbt_metainfo_piece_layers(struct mbt_metainfo *mi, size_t *len) { *len = mi->piece_layers_len; return mi->piece_layers; }
 struct mbt_infohash *mbt_metainfo_infohash_v2(struct mbt_metainfo *mi) { return mi->ih_v2; }
 const char *mbt_metainfo_infohash_v2_hex(struct mbt_metainfo *mi) { return mi->ih_v2 ? mi->infohash_v2_hex : NULL; }

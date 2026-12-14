@@ -18,6 +18,7 @@
 .Nm mbt_metainfo_infohash ,
 .Nm mbt_metainfo_infohash_hex ,
 .Nm mbt_metainfo_meta_version ,
+.Nm mbt_metainfo_v2_only ,
 .Nm mbt_metainfo_infohash_v2 ,
 .Nm mbt_metainfo_infohash_v2_hex ,
 .Nm mbt_metainfo_piece_layers ,
@@ -71,6 +72,8 @@
 .Fn mbt_metainfo_infohash_hex "struct mbt_metainfo *mi"
 .Ft int
 .Fn mbt_metainfo_meta_version "struct mbt_metainfo *mi"
+.Ft int
+.Fn mbt_metainfo_v2_only "struct mbt_metainfo *mi"
 .Ft "struct mbt_infohash *"
 .Fn mbt_metainfo_infohash_v2 "struct mbt_metainfo *mi"
 .Ft const char *
@@ -173,8 +176,20 @@ return its SHA-256 infohash, or NULL for a v1 torrent.
 .Fn mbt_metainfo_file_pieces_root
 returns the 32-byte merkle root of a file, or NULL for padding, an
 empty file or a v1 torrent.
-A v2-only torrent, with no v1 pieces, fails with
-.Er ENOTSUP .
+.Pp
+A v2-only torrent has
+.Dq meta version
+2 and no v1 pieces.
+.Fn mbt_metainfo_v2_only
+returns nonzero for it.
+Its file list comes from the file tree.
+Each file with data starts on a piece edge, and a padding file fills
+the gap before it.
+Its swarm uses the first 20 bytes of the v2 hash, so
+.Fn mbt_metainfo_infohash
+and
+.Fn mbt_metainfo_infohash_hex
+return those 20 bytes.
 .Fn mbt_metainfo_piece_layers
 returns the encoded
 .Dq piece layers

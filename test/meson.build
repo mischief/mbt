@@ -112,6 +112,8 @@ v2_verify_test = executable('v2_verify_test', 'v2_verify_test.c', link_with: [li
 test('v2_verify', v2_verify_test, timeout: 60)
 merkle_test = executable('merkle_test', ['merkle_test.c', '../merkle.c'], include_directories: [mbt_inc, include_directories('..')], dependencies: deps)
 test('merkle', merkle_test)
+v2_only_test = executable('v2_only_test', 'v2_only_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('v2_only', v2_only_test, timeout: 60)
 tracker_store_test = executable('tracker_store_test', 'tracker_store_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_store', tracker_store_test, timeout: 60)
 dht_many_test = executable('dht_many_test', 'dht_many_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)

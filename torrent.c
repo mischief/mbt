@@ -122,6 +122,7 @@ struct mbt_torrent {
 	struct mbt_infohash *ih;
 	struct mbt_infohash *ih_v2;   /* BEP 52 SHA-256, or NULL */
 	struct mbt_infohash *swarm_v2; /* the first 20 bytes of ih_v2, as a SHA-1 type */
+	int v2_only;                   /* BEP 52 with no v1 piece hashes */
 	uint8_t *layers;               /* BEP 52 piece layers of all files */
 	const uint8_t **file_layer;    /* [file_count]: a file's piece hashes, or NULL */
 	struct mbt_session *session; /* owning session (NULL if standalone) */
@@ -376,6 +377,27 @@ piece_v2_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t
 			return -1;
 	}
 	return memcmp(got, want, 32) == 0;
+}
+
+/*
+ * Check a piece against every hash the torrent has: v1, v2, or both. digest
+ * gets the SHA-1 of the piece, for logs. A v2-only piece with no hash to check
+ * against fails.
+ */
+static int
+piece_hash_ok(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len,
+              uint8_t digest[20])
+{
+	SHA1_CTX ctx;
+	int v2;
+
+	SHA1Init(&ctx);
+	SHA1Update(&ctx, buf, len);
+	SHA1Final(digest, &ctx);
+	if (!t->v2_only && memcmp(digest, piece_hash(t, piece), 20) != 0)
+		return 0;
+	v2 = piece_v2_check(t, piece, buf, len);
+	return v2 > 0 || (v2 < 0 && !t->v2_only);
 }
 
 /*
@@ -662,12 +684,8 @@ verify_tick(struct mbt_ev_timer *timer, void *arg)
 
 		int rv = t->storage->ops->read_piece(t->storage_h, i, t->verify_buf, plen);
 		if (rv >= 0) {
-			SHA1_CTX ctx;
 			uint8_t digest[20];
-			SHA1Init(&ctx);
-			SHA1Update(&ctx, t->verify_buf, plen);
-			SHA1Final(digest, &ctx);
-			int have = memcmp(digest, piece_hash(t, i), 20) == 0;
+			int have = piece_hash_ok(t, i, t->verify_buf, plen, digest);
 			if (have && mbt_bitmap_isset(t->have, i) <= 0) {
 				mbt_bitmap_set(t->have, i);
 				t->have_count++;
@@ -1285,14 +1303,8 @@ piece_store(struct mbt_torrent *t, uint32_t piece, const void *buf, size_t len,
             uint8_t digest[20])
 {
 	struct piece_info *pi;
-	SHA1_CTX ctx;
 
-	SHA1Init(&ctx);
-	SHA1Update(&ctx, buf, len);
-	SHA1Final(digest, &ctx);
-	if (memcmp(digest, piece_hash(t, piece), 20) != 0)
-		return PIECE_BAD_HASH;
-	if (piece_v2_check(t, piece, buf, len) == 0)
+	if (!piece_hash_ok(t, piece, buf, len, digest))
 		return PIECE_BAD_HASH;
 
 	pi = piece_info_find(t, piece);
@@ -1472,7 +1484,10 @@ on_piece(struct mbt_peer *p, uint32_t piece, uint32_t offset,
 			/* Hash mismatch — reset piece, blame peer */
 			char got[41], want[41];
 			mbt_hex_encode(digest, 20, got, sizeof(got));
-			mbt_hex_encode((unsigned char *)piece_hash(t, piece), 20, want, sizeof(want));
+			if (piece_hash(t, piece))
+				mbt_hex_encode((unsigned char *)piece_hash(t, piece), 20, want, sizeof(want));
+			else
+				snprintf(want, sizeof(want), "v2");
 			mbt_log_debug(MBT_LOG_TORRENT, "piece %u: hash mismatch from %s:%hu",
 			             piece, mbt_peer_addr(p), mbt_peer_conn_port(p));
 			mbt_log_debug(MBT_LOG_TORRENT, "  got=%s want=%s len=%zu received=%zu blocks=0x%x",
@@ -2661,6 +2676,7 @@ metadata_files_free(struct mbt_torrent *t)
 	t->files = NULL;
 	t->file_count = 0;
 	t->has_pad = 0;
+	t->v2_only = 0;
 	t->total_length = 0;
 	free(t->layers);
 	free(t->file_layer);
@@ -2692,15 +2708,11 @@ seed_attach(struct mbt_torrent *t)
 static int
 seed_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len)
 {
-	SHA1_CTX ctx;
 	uint8_t digest[20];
 
 	if (!t->checked || mbt_bitmap_isset(t->checked, piece) > 0)
 		return 0;
-	SHA1Init(&ctx);
-	SHA1Update(&ctx, buf, len);
-	SHA1Final(digest, &ctx);
-	if (memcmp(digest, piece_hash(t, piece), 20) != 0) {
+	if (!piece_hash_ok(t, piece, buf, len, digest)) {
 		mbt_log_warn(MBT_LOG_TORRENT, "seed piece %u does not match its hash", piece);
 		t->hash_failures++;
 		torrent_fail(t, -EIO);
@@ -2761,8 +2773,9 @@ metadata_parse(struct mbt_torrent *t, const void *info, size_t len)
 	t->has_pad = in.has_pad;
 	t->total_length = in.total_length;
 	t->piece_count = in.piece_count;
-	t->pieces_hash_len = (size_t)in.piece_count * 20;
-	t->pieces_hash = t->metadata + in.pieces_off;
+	t->v2_only = in.v2_only;
+	t->pieces_hash_len = in.v2_only ? 0 : (size_t)in.piece_count * 20;
+	t->pieces_hash = in.v2_only ? NULL : t->metadata + in.pieces_off;
 	if (in.meta_version == 2)
 		return torrent_set_v2(t, in.sha256);
 	return 0;
@@ -2931,7 +2944,6 @@ static int
 move_copy_piece(struct mbt_torrent *t, struct torrent_move *m, uint32_t piece, size_t plen)
 {
 	uint8_t digest[20];
-	SHA1_CTX ctx;
 	int rv;
 
 	rv = t->storage->ops->read_piece(t->storage_h, piece, m->buf, plen);
@@ -2943,10 +2955,7 @@ move_copy_piece(struct mbt_torrent *t, struct torrent_move *m, uint32_t piece, s
 	rv = m->dst->ops->read_piece(m->h, piece, m->buf, plen);
 	if (rv < 0)
 		return rv;
-	SHA1Init(&ctx);
-	SHA1Update(&ctx, m->buf, plen);
-	SHA1Final(digest, &ctx);
-	return memcmp(digest, piece_hash(t, piece), sizeof(digest)) == 0 ? 0 : -EIO;
+	return piece_hash_ok(t, piece, m->buf, plen, digest) ? 0 : -EIO;
 }
 
 static void
@@ -3146,10 +3155,11 @@ mbt_torrent_infohash_v2(struct mbt_torrent *t)
 	return t->ih_v2;
 }
 
+/* A v2-only torrent has one swarm, and t->ih is its hash already. */
 struct mbt_infohash *
 torrent_swarm_v2(struct mbt_torrent *t)
 {
-	return t->swarm_v2;
+	return t->v2_only ? NULL : t->swarm_v2;
 }
 
 /* Take the BEP 52 hash, from metadata or a magnet. */

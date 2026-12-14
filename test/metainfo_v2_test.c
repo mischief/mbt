@@ -250,7 +250,10 @@ test_reject(void)
 	free(t);
 	free(info);
 
-	assert(mbt_metainfo_parse(&mi, v2only, sizeof(v2only) - 1) == -ENOTSUP);
+	/* v2-only parses; a v2 piece length must still be a power of two. */
+	assert(mbt_metainfo_parse(&mi, v2only, sizeof(v2only) - 1) == 0);
+	assert(mbt_metainfo_v2_only(mi));
+	mbt_metainfo_free(mi);
 }
 
 static void

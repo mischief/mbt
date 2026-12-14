@@ -70,6 +70,8 @@ MBT_API const void *mbt_metainfo_raw_info(struct mbt_metainfo *mi, size_t *len);
 MBT_API const char *mbt_metainfo_infohash_hex(struct mbt_metainfo *mi);
 /* BEP 52. meta version: 1, or 2 for a hybrid torrent. The v2 calls give NULL for v1. */
 MBT_API int mbt_metainfo_meta_version(struct mbt_metainfo *mi);
+/* A v2-only torrent: the v1 infohash calls give the first 20 bytes of the v2 hash. */
+MBT_API int mbt_metainfo_v2_only(struct mbt_metainfo *mi);
 MBT_API struct mbt_infohash *mbt_metainfo_infohash_v2(struct mbt_metainfo *mi);
 MBT_API const char *mbt_metainfo_infohash_v2_hex(struct mbt_metainfo *mi);
 /* The encoded "piece layers" dict, or NULL. */

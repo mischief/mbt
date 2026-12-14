@@ -87,7 +87,8 @@ assert(mi.files[1].length == #payload)
 assert(#mi.infohash == 40)
 assert(mbt.metainfo("garbage") == nil)
 assert(mi.files[1].pad == false)
-assert(mi.meta_version == 1 and mi.infohash_v2 == nil and mi.files[1].pieces_root == nil)
+assert(mi.meta_version == 1 and mi.v2_only == false and mi.infohash_v2 == nil and
+    mi.files[1].pieces_root == nil)
 -- BEP 47: a file with "p" in attr is padding
 local padded = assert(mbt.metainfo("d4:infod5:filesld6:lengthi3e4:pathl1:aeed" ..
     "4:attr1:p6:lengthi13e4:pathl4:.pad2:13eed6:lengthi2e4:pathl1:beee" ..

@@ -5,6 +5,7 @@
  */
 #include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/queue.h>
@@ -228,6 +229,73 @@ out:
 	return rv;
 }
 
+/*
+ * A v2-only torrent: the file table comes from the file tree. Each file with
+ * data starts on a piece edge, so a pad entry fills the gap before it.
+ */
+static int
+info_v2_files(struct mbt_info *in, struct mbt_be_value *be)
+{
+	struct mbt_be_value *tree = mbt_be_find(be, "file tree");
+	struct v2_list list = {0};
+	char path[PATH_LEN_MAX];
+	uint64_t pos = 0;
+	int rv;
+
+	if ((in->piece_length & (in->piece_length - 1)) != 0 || in->piece_length < 16384)
+		return -EINVAL;
+	if (!tree || (rv = tree_walk(tree, path, 0, 0, &list)) < 0 || list.n == 0) {
+		rv = tree ? rv : -EINVAL;
+		goto out;
+	}
+	rv = -ENOMEM;
+	if ((in->files = calloc((size_t)list.n * 2, sizeof(*in->files))) == NULL)
+		goto out;
+	for (int i = 0; i < list.n; i++) {
+		struct v2_file *v = &list.f[i];
+		struct mbt_file *f;
+		uint64_t gap = v->length ? (in->piece_length - pos % in->piece_length) % in->piece_length : 0;
+
+		rv = -EINVAL;
+		if (v->length > UINT64_MAX - pos - gap - in->piece_length)
+			goto out;
+		if (gap) {
+			char name[32];
+
+			snprintf(name, sizeof(name), ".pad/%llu", (unsigned long long)gap);
+			f = &in->files[in->file_count++];
+			if ((f->path = strdup(name)) == NULL) {
+				rv = -ENOMEM;
+				goto out;
+			}
+			f->offset = pos;
+			f->length = gap;
+			f->pad = 1;
+			in->has_pad = 1;
+			pos += gap;
+		}
+		f = &in->files[in->file_count++];
+		f->path = v->path;
+		v->path = NULL;
+		f->offset = pos;
+		f->length = v->length;
+		if (v->root) {
+			memcpy(f->pieces_root, v->root->string.buf, 32);
+			f->has_root = 1;
+		}
+		pos += v->length;
+	}
+	in->total_length = pos;
+	rv = pos > 0 ? 0 : -EINVAL;
+out:
+	if (rv == -EINVAL)
+		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: bad BEP 52 file tree");
+	for (int i = 0; i < list.n; i++)
+		free(list.f[i].path);
+	free(list.f);
+	return rv;
+}
+
 int
 info_parse(struct mbt_info *in, const void *buf, size_t len)
 {
@@ -263,16 +331,12 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 		rv = -ENOTSUP;
 		goto fail;
 	}
-	/* A v2-only torrent has no v1 file list or pieces. */
-	if (v && !mbt_be_find(be, "pieces")) {
-		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: v2-only torrents are not supported");
-		rv = -ENOTSUP;
-		goto fail;
-	}
 	if (v)
 		in->meta_version = 2;
+	/* A v2-only torrent has no v1 file list or pieces. */
+	in->v2_only = v && !mbt_be_find(be, "pieces");
 
-	if ((rv = info_files(in, be)) < 0)
+	if ((rv = in->v2_only ? info_v2_files(in, be) : info_files(in, be)) < 0)
 		goto fail;
 
 	rv = -EINVAL;
@@ -281,6 +345,18 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 	for (int i = 0; i < in->file_count; i++)
 		if (!info_path_ok(in->files[i].path))
 			goto unsafe;
+
+	if (in->v2_only) {
+		SHA2_CTX ctx;
+
+		if ((in->total_length - 1) / in->piece_length + 1 > UINT32_MAX)
+			goto fail;
+		in->piece_count = (uint32_t)((in->total_length - 1) / in->piece_length + 1);
+		SHA256Init(&ctx);
+		SHA256Update(&ctx, buf, len);
+		SHA256Final(in->sha256, &ctx);
+		return 0;
+	}
 
 	v = mbt_be_find(be, "pieces");
 	if (!v || v->type != BE_STRING || v->string.len == 0 || v->string.len % 20 != 0)
