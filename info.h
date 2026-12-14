@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: ISC
+/* The info dict of a torrent. Internal to the library. */
+#ifndef MBT_INFO_H
+#define MBT_INFO_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+struct mbt_file;
+
+struct mbt_info {
+	char *name;             /* NULL when absent or empty */
+	uint32_t piece_length;
+	uint32_t piece_count;
+	uint64_t total_length;  /* sum of all files, padding too */
+	size_t pieces_off;      /* offset of the piece hashes in the info bytes */
+	int is_private;         /* BEP 27 */
+	struct mbt_file *files; /* one entry for a single-file torrent */
+	int file_count;
+	int has_pad;            /* a BEP 47 pad file exists */
+};
+
+/* Parse and check an info dict. On failure nothing is kept. */
+int info_parse(struct mbt_info *in, const void *buf, size_t len);
+void info_clear(struct mbt_info *in);
+/* Nonzero for a relative path that stays inside its directory. */
+int info_path_ok(const char *path);
+
+#endif

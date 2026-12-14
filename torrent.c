@@ -32,6 +32,7 @@
 #include "mbt/storage.h"
 #include "mbt/timers.h"
 #include "mbt/useful.h"
+#include "info.h"
 #include "banned.h"
 
 struct mbt_bitmap;
@@ -2529,39 +2530,6 @@ mbt_torrent_peerdb(struct mbt_torrent *t)
 
 
 
-/* Peers supply these paths. Refuse any that can leave the data directory. */
-static int
-path_ok(const char *path)
-{
-	const char *p = path;
-
-	if (!p || *p == '\0' || *p == '/')
-		return 0;
-	for (;;) {
-		size_t n = strcspn(p, "/");
-
-		if (n == 0 || (n == 1 && p[0] == '.') ||
-		    (n == 2 && p[0] == '.' && p[1] == '.'))
-			return 0;
-		if (p[n] == '\0')
-			return 1;
-		p += n + 1;
-	}
-}
-
-static int
-metadata_paths_ok(struct mbt_torrent *t)
-{
-	if (t->name && !path_ok(t->name))
-		return 0;
-	if (!t->files)
-		return 0;
-	for (int i = 0; i < t->file_count; i++)
-		if (!path_ok(t->files[i].path))
-			return 0;
-	return 1;
-}
-
 static void
 metadata_files_free(struct mbt_torrent *t)
 {
@@ -2646,140 +2614,29 @@ storage_attach(struct mbt_torrent *t)
 static int
 metadata_parse(struct mbt_torrent *t, const void *info, size_t len)
 {
-	_cleanup_be_ struct mbt_be_value *be = NULL;
-	struct mbt_be_value *tmp;
+	struct mbt_info in;
 	int rv;
 
-	rv = mbt_be_value_parse(info, len, &be);
-	if (rv < 0)
+	if ((rv = info_parse(&in, info, len)) < 0)
 		return rv;
-
-	/* Extract name */
-	tmp = mbt_be_find(be, "name");
-	if (tmp && tmp->type == BE_STRING && tmp->string.len > 0) {
+	/* With no name in info, the magnet name names the data directory. */
+	if (!in.name && t->name && !info_path_ok(t->name)) {
+		info_clear(&in);
+		return -EINVAL;
+	}
+	if (in.name) {
 		free(t->name);
-		t->name = strndup((char *)tmp->string.buf, tmp->string.len);
+		t->name = in.name;
 	}
-
-	/* Extract piece length */
-	tmp = mbt_be_find(be, "piece length");
-	if (!tmp || tmp->type != BE_INTEGER || tmp->integer <= 0 ||
-	    tmp->integer > UINT32_MAX)
-		return -EINVAL;
-	t->piece_length = (uint32_t)tmp->integer;
-
-
-	/* BEP 27: private flag */
-	tmp = mbt_be_find(be, "private");
-	if (tmp && tmp->type == BE_INTEGER && tmp->integer == 1)
-		t->is_private = 1;
-	/* Extract total length (single-file) or compute from files list */
-	tmp = mbt_be_find(be, "length");
-	if (tmp && tmp->type == BE_INTEGER) {
-		if (tmp->integer <= 0)
-			return -EINVAL;
-		t->total_length = (uint64_t)tmp->integer;
-		/* Single-file: one entry in file table */
-		t->files = calloc(1, sizeof(struct mbt_file));
-		if (!t->files)
-			return -ENOMEM;
-		t->file_count = 1;
-		t->files[0].path = t->name ? strdup(t->name) : strdup("download");
-		t->files[0].offset = 0;
-		t->files[0].length = t->total_length;
-	} else {
-		/* Multi-file: build file table from files list */
-		struct mbt_be_value *files = mbt_be_find(be, "files");
-		if (!files || files->type != BE_LIST)
-			return -EINVAL;
-
-		/* Count files */
-		struct mbt_be_value *f;
-		int count = 0;
-		TAILQ_FOREACH(f, &files->listhead, next)
-			count++;
-
-		t->files = calloc(count, sizeof(struct mbt_file));
-		if (!t->files)
-			return -ENOMEM;
-		t->file_count = count;
-
-		uint64_t offset = 0;
-		int idx = 0;
-		TAILQ_FOREACH(f, &files->listhead, next) {
-			struct mbt_be_value *flen = mbt_be_find(f, "length");
-			if (!flen || flen->type != BE_INTEGER || flen->integer < 0 ||
-			    (uint64_t)flen->integer > UINT64_MAX - offset)
-				return -EINVAL;
-
-			/* A path that does not fit stays NULL: metadata_paths_ok refuses it. */
-			struct mbt_be_value *path_list = mbt_be_find(f, "path");
-			if (path_list && path_list->type == BE_LIST) {
-				char pathbuf[1024];
-				size_t pos = 0;
-				int bad = 0;
-				struct mbt_be_value *comp;
-
-				pathbuf[0] = '\0';
-				TAILQ_FOREACH(comp, &path_list->listhead, next) {
-					size_t clen;
-
-					if (comp->type != BE_STRING) {
-						bad = 1;
-						break;
-					}
-					clen = comp->string.len;
-					if (pos + clen + 2 > sizeof(pathbuf)) {
-						bad = 1;
-						break;
-					}
-					if (pos > 0)
-						pathbuf[pos++] = '/';
-					memcpy(pathbuf + pos, comp->string.buf, clen);
-					pos += clen;
-					pathbuf[pos] = '\0';
-				}
-				if (!bad)
-					t->files[idx].path = strdup(pathbuf);
-			}
-
-			struct mbt_be_value *attr = mbt_be_find(f, "attr");
-			if (attr && attr->type == BE_STRING &&
-			    memchr(attr->string.buf, 'p', attr->string.len)) {
-				t->files[idx].pad = 1;
-				t->has_pad = 1;
-			}
-
-			t->files[idx].offset = offset;
-			t->files[idx].length = (uint64_t)flen->integer;
-			offset += t->files[idx].length;
-			idx++;
-		}
-		t->total_length = offset;
-
-		if (t->total_length == 0)
-			return -EINVAL;
-	}
-
-	if (!metadata_paths_ok(t)) {
-		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: unsafe file path");
-		return -EINVAL;
-	}
-
-	/* Extract piece hashes */
-	tmp = mbt_be_find(be, "pieces");
-	if (!tmp || tmp->type != BE_STRING || tmp->string.len == 0 ||
-	    tmp->string.len % 20 != 0)
-		return -EINVAL;
-	if (tmp->string.len / 20 !=
-	    (t->total_length - 1) / t->piece_length + 1) {
-		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: piece count does not match length");
-		return -EINVAL;
-	}
-
-	t->piece_count = (uint32_t)(tmp->string.len / 20);
-	t->pieces_hash_len = tmp->string.len;
-	t->pieces_hash = t->metadata + tmp->src_off + tmp->src_len - tmp->string.len;
+	t->piece_length = in.piece_length;
+	t->is_private = in.is_private;
+	t->files = in.files;
+	t->file_count = in.file_count;
+	t->has_pad = in.has_pad;
+	t->total_length = in.total_length;
+	t->piece_count = in.piece_count;
+	t->pieces_hash_len = (size_t)in.piece_count * 20;
+	t->pieces_hash = t->metadata + in.pieces_off;
 	return 0;
 }
 

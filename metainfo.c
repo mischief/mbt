@@ -22,6 +22,8 @@
 #include "mbt/hex.h"
 #include "cleanup.h"
 #include "mbt/useful.h"
+#include "mbt/torrent.h"
+#include "info.h"
 #include "banned.h"
 
 #define MAX_TRACKERS 16
@@ -29,12 +31,6 @@
 #define MAX_URL_LEN 2048
 #define MAX_FILES 4096
 #define DEFAULT_PIECE_LEN 262144
-
-struct mbt_metainfo_file {
-	char *path;
-	uint64_t length;
-	int pad;   /* BEP 47 padding file */
-};
 
 struct mbt_metainfo {
 	char *name;
@@ -45,7 +41,7 @@ struct mbt_metainfo {
 	uint32_t piece_count;
 	int is_private;
 
-	struct mbt_metainfo_file *files;
+	struct mbt_file *files;
 	int file_count;
 
 	char *trackers[MAX_TRACKERS];
@@ -112,29 +108,6 @@ compute_infohash(struct mbt_metainfo *mi)
 	mbt_infohash_new(&mi->ih, MBT_INFOHASH_SHA1, mi->infohash_hex);
 }
 
-/* Join the components of a file's path list. NULL if malformed or too long. */
-static char *
-join_path(struct mbt_be_value *list)
-{
-	char path[4096];
-	size_t n = 0;
-	struct mbt_be_value *comp;
-
-	path[0] = '\0';
-	TAILQ_FOREACH(comp, &list->listhead, next) {
-		if (comp->type != BE_STRING)
-			return NULL;
-		if (n + comp->string.len + 2 > sizeof(path))
-			return NULL;
-		if (n > 0)
-			path[n++] = '/';
-		memcpy(path + n, comp->string.buf, comp->string.len);
-		n += comp->string.len;
-		path[n] = '\0';
-	}
-	return strdup(path);
-}
-
 /* Keep an http or https URL. A torrent can list any bytes here. */
 static int
 webseed_add(struct mbt_metainfo *mi, const char *url, size_t len)
@@ -184,72 +157,28 @@ mbt_metainfo_parse(struct mbt_metainfo **out, const void *data, size_t len)
 	mi->raw_info_len = info->src_len;
 	compute_infohash(mi);
 
-	/* Name */
-	struct mbt_be_value *v = mbt_be_find(info, "name");
-	if (v && v->type == BE_STRING)
-		mi->name = strndup((char *)v->string.buf, v->string.len);
+	struct mbt_info in;
 
-	/* Piece length */
-	v = mbt_be_find(info, "piece length");
-	if (v && v->type == BE_INTEGER)
-		mi->piece_length = (uint32_t)v->integer;
-
-	/* Pieces */
-	v = mbt_be_find(info, "pieces");
-	if (v && v->type == BE_STRING) {
-		mi->piece_count = v->string.len / 20;
-		mi->pieces = malloc(v->string.len);
-		if (mi->pieces)
-			memcpy(mi->pieces, v->string.buf, v->string.len);
+	if ((rv = info_parse(&in, mi->raw_info, mi->raw_info_len)) < 0) {
+		mbt_be_unref(be);
+		mbt_metainfo_free(mi);
+		return rv;
 	}
-
-	/* Single file or multi-file */
-	v = mbt_be_find(info, "length");
-	if (v && v->type == BE_INTEGER) {
-		mi->total_length = (uint64_t)v->integer;
-		mi->files = calloc(1, sizeof(*mi->files));
-		mi->file_count = 1;
-		mi->files[0].path = mi->name ? strdup(mi->name) : strdup("unknown");
-		mi->files[0].length = mi->total_length;
-	} else {
-		struct mbt_be_value *files = mbt_be_find(info, "files");
-		if (files && files->type == BE_LIST) {
-			struct mbt_be_value *f;
-			int count = 0;
-			TAILQ_FOREACH(f, &files->listhead, next) count++;
-			mi->files = calloc(count, sizeof(*mi->files));
-			mi->file_count = count;
-			int idx = 0;
-			TAILQ_FOREACH(f, &files->listhead, next) {
-				struct mbt_be_value *fl = mbt_be_find(f, "length");
-				struct mbt_be_value *fp = mbt_be_find(f, "path");
-				if (!fl || fl->type != BE_INTEGER || fl->integer < 0 ||
-				    !fp || fp->type != BE_LIST) {
-					mbt_be_unref(be);
-					mbt_metainfo_free(mi);
-					return -EINVAL;
-				}
-				mi->files[idx].length = (uint64_t)fl->integer;
-				mi->total_length += mi->files[idx].length;
-				mi->files[idx].path = join_path(fp);
-				struct mbt_be_value *fa = mbt_be_find(f, "attr");
-				if (fa && fa->type == BE_STRING &&
-				    memchr(fa->string.buf, 'p', fa->string.len))
-					mi->files[idx].pad = 1;
-				if (!mi->files[idx].path) {
-					mbt_be_unref(be);
-					mbt_metainfo_free(mi);
-					return -EINVAL;
-				}
-				idx++;
-			}
-		}
+	mi->pieces = malloc((size_t)in.piece_count * 20);
+	if (!mi->pieces) {
+		info_clear(&in);
+		mbt_be_unref(be);
+		mbt_metainfo_free(mi);
+		return -ENOMEM;
 	}
-
-	/* Private */
-	v = mbt_be_find(info, "private");
-	if (v && v->type == BE_INTEGER)
-		mi->is_private = (int)v->integer;
+	memcpy(mi->pieces, mi->raw_info + in.pieces_off, (size_t)in.piece_count * 20);
+	mi->name = in.name;
+	mi->piece_length = in.piece_length;
+	mi->piece_count = in.piece_count;
+	mi->total_length = in.total_length;
+	mi->is_private = in.is_private;
+	mi->files = in.files;
+	mi->file_count = in.file_count;
 
 	/* Trackers */
 	struct mbt_be_value *al = mbt_be_find(be, "announce-list");
@@ -282,7 +211,7 @@ mbt_metainfo_parse(struct mbt_metainfo **out, const void *data, size_t len)
 	}
 
 	/* Comment */
-	v = mbt_be_find(be, "comment");
+	struct mbt_be_value *v = mbt_be_find(be, "comment");
 	if (v && v->type == BE_STRING)
 		mi->comment = strndup((char *)v->string.buf, v->string.len);
 
@@ -358,6 +287,18 @@ mbt_metainfo_set_content(struct mbt_metainfo *mi, const char *path, uint32_t pie
 {
 	struct stat st;
 	if (stat(path, &st) < 0) return -errno;
+
+	/* New content: drop the info bytes and files of a parse or an earlier call. */
+	free(mi->raw_info);
+	mi->raw_info = NULL;
+	mi->raw_info_len = 0;
+	free(mi->pieces);
+	mi->pieces = NULL;
+	for (int i = 0; i < mi->file_count; i++)
+		free(mi->files[i].path);
+	free(mi->files);
+	mi->files = NULL;
+	mi->file_count = 0;
 
 	if (piece_length > 0) {
 		/* Validate: must be power of 2, 16KB–16MB */
@@ -518,32 +459,15 @@ const char *mbt_metainfo_infohash_hex(struct mbt_metainfo *mi) { return mi->info
 
 /* --- Encode --- */
 
-int
-mbt_metainfo_encode(struct mbt_metainfo *mi, unsigned char **out, size_t *len)
+/* Encode the info dict of a metainfo made by mbt_metainfo_set_content. */
+static int
+info_build(struct mbt_metainfo *mi)
 {
-	_cleanup_be_ struct mbt_be_value *root = NULL, *info = NULL;
-	if (mbt_be_dict_new(&root) < 0) return -ENOMEM;
+	_cleanup_be_ struct mbt_be_value *info = NULL;
+	int rv;
 
-	/* Trackers */
-	if (mi->tracker_count > 0)
-		if (mbt_be_dict_append_string(root, "announce", mi->trackers[0], strlen(mi->trackers[0])) < 0) return -ENOMEM;
-	if (mi->tracker_count > 1) {
-		_cleanup_be_ struct mbt_be_value *al = NULL, *tier = NULL;
-		if (mbt_be_list_new(&al) < 0) return -ENOMEM;
-		if (mbt_be_list_new(&tier) < 0) return -ENOMEM;
-		for (int i = 0; i < mi->tracker_count; i++) {
-			_cleanup_be_ struct mbt_be_value *url = NULL;
-			if (mbt_be_string_new(&url, mi->trackers[i], strlen(mi->trackers[i])) < 0) return -ENOMEM;
-			mbt_be_list_append(tier, url);
-		}
-		mbt_be_list_append(al, tier);
-		if (mbt_be_dict_append(root, "announce-list", al) < 0) return -ENOMEM;
-	}
-
-	if (mi->comment)
-		if (mbt_be_dict_append_string(root, "comment", mi->comment, strlen(mi->comment)) < 0) return -ENOMEM;
-
-	/* Info dict */
+	if (!mi->name || !mi->pieces || mi->file_count == 0)
+		return -EINVAL;
 	if (mbt_be_dict_new(&info) < 0) return -ENOMEM;
 	if (mi->file_count == 1) {
 		if (mbt_be_dict_append_number(info, "length", mi->total_length) < 0) return -ENOMEM;
@@ -575,52 +499,86 @@ mbt_metainfo_encode(struct mbt_metainfo *mi, unsigned char **out, size_t *len)
 	if (mbt_be_dict_append_string(info, "name", mi->name, strlen(mi->name)) < 0) return -ENOMEM;
 	if (mbt_be_dict_append_number(info, "piece length", mi->piece_length) < 0) return -ENOMEM;
 	if (mbt_be_dict_append_string(info, "pieces", mi->pieces, mi->piece_count * 20) < 0) return -ENOMEM;
-
 	if (mi->is_private)
 		if (mbt_be_dict_append_number(info, "private", 1) < 0) return -ENOMEM;
 
-	/* Encode info dict separately to compute infohash */
-	if (!mi->raw_info) {
-		unsigned char *info_enc;
-		size_t info_enc_len;
-		if (mbt_be_value_encode(info, &info_enc, &info_enc_len) == 0) {
-			mi->raw_info = info_enc;
-			mi->raw_info_len = info_enc_len;
-			compute_infohash(mi);
-		}
+	if ((rv = mbt_be_value_encode(info, &mi->raw_info, &mi->raw_info_len)) < 0)
+		return rv;
+	compute_infohash(mi);
+	return 0;
+}
+
+/*
+ * The info dict goes out as the bytes it came in as, so a parsed torrent keeps
+ * its infohash and any key this file does not know.
+ */
+int
+mbt_metainfo_encode(struct mbt_metainfo *mi, unsigned char **out, size_t *len)
+{
+	ASSERT_RETURN(mi && out && len, -EINVAL);
+	struct mbt_bew w;
+	unsigned char *buf;
+	size_t cap;
+	int rv;
+
+	if (!mi->raw_info && (rv = info_build(mi)) < 0)
+		return rv;
+	cap = mi->raw_info_len + 64;
+	for (int i = 0; i < mi->tracker_count; i++)
+		cap += 2 * (strlen(mi->trackers[i]) + 24);
+	for (int i = 0; i < mi->webseed_count; i++)
+		cap += strlen(mi->webseeds[i]) + 24;
+	for (int i = 0; i < mi->node_count; i++)
+		cap += strlen(mi->nodes[i].host) + 32;
+	if (mi->comment)
+		cap += strlen(mi->comment) + 32;
+	if ((buf = malloc(cap)) == NULL)
+		return -ENOMEM;
+
+	mbt_bew_init(&w, buf, cap);
+	mbt_bew_dict(&w);
+	if (mi->tracker_count > 0) {
+		mbt_bew_key(&w, "announce");
+		mbt_bew_str(&w, mi->trackers[0], strlen(mi->trackers[0]));
 	}
-
-	if (mbt_be_dict_append(root, "info", info) < 0) return -ENOMEM;
-	if (mi->webseed_count > 0) {
-		_cleanup_be_ struct mbt_be_value *ul = NULL;
-
-		if (mbt_be_list_new(&ul) < 0) return -ENOMEM;
-		for (int i = 0; i < mi->webseed_count; i++) {
-			_cleanup_be_ struct mbt_be_value *url = NULL;
-
-			if (mbt_be_string_new(&url, mi->webseeds[i], strlen(mi->webseeds[i])) < 0)
-				return -ENOMEM;
-			mbt_be_list_append(ul, url);
-		}
-		if (mbt_be_dict_append(root, "url-list", ul) < 0) return -ENOMEM;
+	if (mi->tracker_count > 1) {
+		mbt_bew_key(&w, "announce-list");
+		mbt_bew_list(&w);
+		mbt_bew_list(&w);
+		for (int i = 0; i < mi->tracker_count; i++)
+			mbt_bew_str(&w, mi->trackers[i], strlen(mi->trackers[i]));
+		mbt_bew_end(&w);
+		mbt_bew_end(&w);
 	}
-
-	/* DHT bootstrap nodes */
+	if (mi->comment) {
+		mbt_bew_key(&w, "comment");
+		mbt_bew_str(&w, mi->comment, strlen(mi->comment));
+	}
+	mbt_bew_key(&w, "info");
+	mbt_bew_raw(&w, mi->raw_info, mi->raw_info_len);
 	if (mi->node_count > 0) {
-		_cleanup_be_ struct mbt_be_value *nlist = NULL;
-		if (mbt_be_list_new(&nlist) < 0) return -ENOMEM;
+		mbt_bew_key(&w, "nodes");
+		mbt_bew_list(&w);
 		for (int i = 0; i < mi->node_count; i++) {
-			_cleanup_be_ struct mbt_be_value *pair = NULL, *h = NULL, *portv = NULL;
-			if (mbt_be_list_new(&pair) < 0) return -ENOMEM;
-			if (mbt_be_string_new(&h, mi->nodes[i].host, strlen(mi->nodes[i].host)) < 0) return -ENOMEM;
-			mbt_be_list_append(pair, h);
-			if (mbt_be_integer_new(&portv, mi->nodes[i].port) < 0) return -ENOMEM;
-			mbt_be_list_append(pair, portv);
-			mbt_be_list_append(nlist, pair);
+			mbt_bew_list(&w);
+			mbt_bew_str(&w, mi->nodes[i].host, strlen(mi->nodes[i].host));
+			mbt_bew_int(&w, mi->nodes[i].port);
+			mbt_bew_end(&w);
 		}
-		if (mbt_be_dict_append(root, "nodes", nlist) < 0) return -ENOMEM;
+		mbt_bew_end(&w);
 	}
-
-	int rv = mbt_be_value_encode(root, out, len);
-	return rv;
+	if (mi->webseed_count > 0) {
+		mbt_bew_key(&w, "url-list");
+		mbt_bew_list(&w);
+		for (int i = 0; i < mi->webseed_count; i++)
+			mbt_bew_str(&w, mi->webseeds[i], strlen(mi->webseeds[i]));
+		mbt_bew_end(&w);
+	}
+	mbt_bew_end(&w);
+	if ((rv = mbt_bew_finish(&w, len)) < 0) {
+		free(buf);
+		return rv;
+	}
+	*out = buf;
+	return 0;
 }

@@ -215,6 +215,54 @@ test_pad(void)
 	mbt_metainfo_free(mi);
 }
 
+/* Encode keeps the info bytes of a parsed torrent, with keys it does not know. */
+static void
+test_encode_keeps_info(void)
+{
+	static const char tor[] =
+	    "d4:infod6:lengthi18e12:meta versioni2e4:name1:t12:piece lengthi16e"
+	    "6:pieces40:0123456789abcdef01230123456789abcdef0123ee";
+	struct mbt_metainfo *mi, *mi2;
+	unsigned char *buf;
+	size_t len;
+
+	assert(mbt_metainfo_parse(&mi, tor, sizeof(tor) - 1) == 0);
+	assert(mbt_metainfo_add_webseed(mi, "http://x/t") == 0);
+	assert(mbt_metainfo_add_tracker(mi, "udp://a:1") == 0);
+	assert(mbt_metainfo_encode(mi, &buf, &len) == 0);
+	assert(memmem(buf, len, "12:meta versioni2e", 18) != NULL);
+	assert(mbt_metainfo_parse(&mi2, buf, len) == 0);
+	assert(strcmp(mbt_metainfo_infohash_hex(mi), mbt_metainfo_infohash_hex(mi2)) == 0);
+	assert(mbt_metainfo_webseed_count(mi2) == 1);
+	assert(strcmp(mbt_metainfo_tracker(mi2, 0), "udp://a:1") == 0);
+	free(buf);
+	mbt_metainfo_free(mi2);
+	mbt_metainfo_free(mi);
+}
+
+/* The checks of the download path apply here too. */
+static void
+test_parse_rejects(void)
+{
+	static const char *bad[] = {
+		/* a path that leaves the directory */
+		"d4:infod5:filesld6:lengthi18e4:pathl2:..1:xeee4:name1:t"
+		"12:piece lengthi16e6:pieces40:0123456789abcdef01230123456789abcdef0123ee",
+		/* an unsafe name */
+		"d4:infod6:lengthi18e4:name2:..12:piece lengthi16e"
+		"6:pieces40:0123456789abcdef01230123456789abcdef0123ee",
+		/* one piece hash for two pieces */
+		"d4:infod6:lengthi18e4:name1:t12:piece lengthi16e"
+		"6:pieces20:0123456789abcdef0123ee",
+		/* no piece hashes */
+		"d4:infod6:lengthi18e4:name1:t12:piece lengthi16eee",
+	};
+	struct mbt_metainfo *mi;
+
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		assert(mbt_metainfo_parse(&mi, bad[i], strlen(bad[i])) == -EINVAL);
+}
+
 int main(void)
 {
 	test_create_single_file();
@@ -224,6 +272,8 @@ int main(void)
 	test_auto_piece_length();
 	test_parse_real_torrent();
 	test_pad();
+	test_encode_keeps_info();
+	test_parse_rejects();
 	fprintf(stderr, "metainfo_test: PASS\n");
 	return 0;
 }
