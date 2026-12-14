@@ -320,7 +320,7 @@ layers_has(struct mbt_be_value *layers, const uint8_t root[32])
 }
 
 int
-hybrid_build(const char *path, struct hybrid_out *out)
+hybrid_build(const char *path, int v2_only, struct hybrid_out *out)
 {
 	_cleanup_be_ struct mbt_be_value *info = NULL, *tree = NULL, *files = NULL, *layers = NULL;
 	struct hlist l = {0};
@@ -367,7 +367,7 @@ hybrid_build(const char *path, struct hybrid_out *out)
 	}
 	for (int i = 0; i < l.n; i++) {
 		struct hfile *f = &l.f[i];
-		uint64_t pad = l.n > 1 ? (v.plen - f->size % v.plen) % v.plen : 0;
+		uint64_t pad = l.n > 1 && !v2_only ? (v.plen - f->size % v.plen) % v.plen : 0;
 		struct mbt_be_value *d, *p;
 		char padname[48];
 
@@ -422,11 +422,11 @@ hybrid_build(const char *path, struct hybrid_out *out)
 	rv = -ENOMEM;
 	if (mbt_be_dict_new(&info) < 0 ||
 	    mbt_be_dict_append(info, "file tree", tree) < 0 ||
-	    mbt_be_dict_append(info, "files", files) < 0 ||
+	    (!v2_only && mbt_be_dict_append(info, "files", files) < 0) ||
 	    mbt_be_dict_append_number(info, "meta version", 2) < 0 ||
 	    mbt_be_dict_append_string(info, "name", name, strlen(name)) < 0 ||
 	    mbt_be_dict_append_number(info, "piece length", v.plen) < 0 ||
-	    mbt_be_dict_append_string(info, "pieces", v.pieces, v.npieces * 20) < 0)
+	    (!v2_only && mbt_be_dict_append_string(info, "pieces", v.pieces, v.npieces * 20) < 0))
 		goto out;
 	if ((rv = mbt_be_value_encode(info, &out->info, &out->info_len)) < 0)
 		goto out;

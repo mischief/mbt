@@ -24,6 +24,8 @@ case $MAG in
 *) fail "create -H: $MAG" ;;
 esac
 "$TORRENT" create -H -p 64 "$DIR/golden" >/dev/null 2>&1 && fail "create -H took -p"
+"$TORRENT" create -2 -o "$DIR/golden2.torrent" "$DIR/golden" >/dev/null 2>&1 || fail "create -2"
+"$TORRENT" show "$DIR/golden2.torrent" | grep -q "(v2 only)" || fail "create -2: not v2-only"
 
 echo data > "$DIR/file"
 "$TORRENT" create -o "$DIR/file.torrent" "$DIR/file" >/dev/null 2>&1 || fail "create"

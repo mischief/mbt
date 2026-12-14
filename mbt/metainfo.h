@@ -31,6 +31,8 @@ MBT_API int mbt_metainfo_set_content(struct mbt_metainfo *mi, const char *path, 
  * the content. The private flag is cleared: the standard has no such key.
  */
 MBT_API int mbt_metainfo_set_content_hybrid(struct mbt_metainfo *mi, const char *path);
+/* The same, v2 only: no v1 file list, pieces or padding. */
+MBT_API int mbt_metainfo_set_content_v2(struct mbt_metainfo *mi, const char *path);
 
 /* Add a tracker URL */
 MBT_API int mbt_metainfo_add_tracker(struct mbt_metainfo *mi, const char *url);

@@ -336,8 +336,22 @@ collect_files(const char *base, const char *rel, struct mbt_metainfo *mi)
  * Build a hybrid torrent, then parse it like any .torrent file, so the same
  * checks apply. Trackers, web seeds, nodes and the comment stay.
  */
+static int set_content_v2(struct mbt_metainfo *mi, const char *path, int v2_only);
+
 int
 mbt_metainfo_set_content_hybrid(struct mbt_metainfo *mi, const char *path)
+{
+	return set_content_v2(mi, path, 0);
+}
+
+int
+mbt_metainfo_set_content_v2(struct mbt_metainfo *mi, const char *path)
+{
+	return set_content_v2(mi, path, 1);
+}
+
+static int
+set_content_v2(struct mbt_metainfo *mi, const char *path, int v2_only)
 {
 	static const char pl[] = "12:piece layers";
 	struct hybrid_out h;
@@ -347,7 +361,7 @@ mbt_metainfo_set_content_hybrid(struct mbt_metainfo *mi, const char *path)
 	int rv;
 
 	ASSERT_RETURN(mi && path, -EINVAL);
-	if ((rv = hybrid_build(path, &h)) < 0)
+	if ((rv = hybrid_build(path, v2_only, &h)) < 0)
 		return rv;
 	len = 7 + h.info_len + (h.layers ? sizeof(pl) - 1 + h.layers_len : 0) + 1;
 	if ((t = malloc(len)) == NULL) {

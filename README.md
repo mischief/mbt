@@ -67,9 +67,9 @@ Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`
 
 | Tool | Description |
 |------|-------------|
-| `mbt-get` | Download by .torrent or magnet URI (-r rate limit, -e encryption, -w web seed, -m metadata only) |
+| `mbt-get` | Download by .torrent or magnet URI (-r rate limit, -e encryption, -w web seed, -m metadata only, -b DHT bootstrap node) |
 | `mbt-tui` | ncurses client (torrent list, peers, piece map, log) |
-| `mbt-torrent` | Create, inspect, convert .torrent files (-w web seed, -H hybrid v2) |
+| `mbt-torrent` | Create, inspect, convert .torrent files (-w web seed, -H hybrid, -2 v2-only) |
 | `mbt-dht` | Standalone DHT peer lookup |
 | `mbt-dhtd` | Persistent DHT node |
 | `mbt-dht-check` | Peer and announce counts from one DHT node, for a list of infohashes |

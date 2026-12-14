@@ -8,6 +8,7 @@
 .Nm mbt_metainfo_free ,
 .Nm mbt_metainfo_set_content ,
 .Nm mbt_metainfo_set_content_hybrid ,
+.Nm mbt_metainfo_set_content_v2 ,
 .Nm mbt_metainfo_add_tracker ,
 .Nm mbt_metainfo_add_webseed ,
 .Nm mbt_metainfo_webseed_count ,
@@ -53,6 +54,8 @@
 .Fn mbt_metainfo_set_content "struct mbt_metainfo *mi" "const char *path" "uint32_t piece_length"
 .Ft int
 .Fn mbt_metainfo_set_content_hybrid "struct mbt_metainfo *mi" "const char *path"
+.Ft int
+.Fn mbt_metainfo_set_content_v2 "struct mbt_metainfo *mi" "const char *path"
 .Ft int
 .Fn mbt_metainfo_add_tracker "struct mbt_metainfo *mi" "const char *url"
 .Ft int
@@ -207,6 +210,8 @@ With two or more files, a padding file named
 .Pa .pad/ Ns Ar n Ns - Ns Ar length
 follows each file.
 It makes the piece layers, and it clears the private flag.
+.Fn mbt_metainfo_set_content_v2
+makes the same torrent v2-only: with no v1 file list, pieces or padding.
 .Pp
 .Fn mbt_metainfo_piece_layers
 returns the encoded

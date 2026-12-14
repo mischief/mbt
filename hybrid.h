@@ -14,7 +14,10 @@ struct hybrid_out {
 };
 
 uint32_t hybrid_piece_length(uint64_t total);
-/* path is a folder, or one file. The caller frees out->info and out->layers. */
-int hybrid_build(const char *path, struct hybrid_out *out);
+/*
+ * path is a folder, or one file. The caller frees out->info and out->layers.
+ * v2_only leaves out the v1 file list, the pieces and the padding.
+ */
+int hybrid_build(const char *path, int v2_only, struct hybrid_out *out);
 
 #endif

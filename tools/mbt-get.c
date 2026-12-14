@@ -177,11 +177,12 @@ on_signal(int sig)
 static void
 usage(const char *prog)
 {
-	fprintf(stderr, "usage: %s [-dFmRqDPSLTU] [-e mode] [-l port] [-o dir] [-p max_peers] [-r KB/s] [-s strategy] [-w url] [-W pkts] <file.torrent | magnet:?... | infohash>\n", prog);
+	fprintf(stderr, "usage: %s [-dFmRqDPSLTU] [-b host:port] [-e mode] [-l port] [-o dir] [-p max_peers] [-r KB/s] [-s strategy] [-w url] [-W pkts] <file.torrent | magnet:?... | infohash>\n", prog);
 	fprintf(stderr, "  -d            enable debug logging\n");
 	fprintf(stderr, "  -R            enable trace logging (all components, very verbose)\n");
 	fprintf(stderr, "  -q            suppress progress output\n");
 	fprintf(stderr, "  -D            enable DHT\n");
+	fprintf(stderr, "  -b host:port  DHT bootstrap node, in place of the default; implies -D\n");
 	fprintf(stderr, "  -F            no fallback public trackers\n");
 	fprintf(stderr, "  -L            disable LSD (Local Service Discovery)\n");
 	fprintf(stderr, "  -m            fetch only the metadata: write <infohash>.torrent to dir\n");
@@ -213,6 +214,8 @@ main(int argc, char *argv[])
 	int no_lsd = 0;
 	int no_fallback = 0;
 	int use_dht = 0;
+	char *boot_host = NULL;
+	uint16_t boot_port = 0;
 	int use_pcp = 0;
 	int max_peers = 0;
 	int utp_window = 0;
@@ -223,7 +226,7 @@ main(int argc, char *argv[])
 	const char *webseeds[16];
 	int nwebseeds = 0;
 
-	while ((ch = getopt(argc, argv, "dhmqDFPSLRTUe:l:o:p:r:s:w:W:")) != -1) {
+	while ((ch = getopt(argc, argv, "dhmqDFPSLRTUb:e:l:o:p:r:s:w:W:")) != -1) {
 		switch (ch) {
 		case 'w':
 			if (nwebseeds == 16)
@@ -254,6 +257,17 @@ main(int argc, char *argv[])
 		case 'D':
 			use_dht = 1;
 			break;
+		case 'b': {
+			char *colon = strrchr(optarg, ':');
+
+			if (!colon || colon == optarg)
+				errx(1, "-b wants host:port");
+			*colon = '\0';
+			boot_host = optarg;
+			boot_port = (uint16_t)mbt_arg_int(colon + 1, 1, 65535);
+			use_dht = 1;
+			break;
+		}
 		case 'F':
 			no_fallback = 1;
 			break;
@@ -358,6 +372,7 @@ main(int argc, char *argv[])
 	if (utp_window)
 		cfg.utp_window_pkts = utp_window;
 
+	cfg.dht_no_bootstrap = boot_host != NULL;
 	rv = mbt_session_new(&session, &cfg);
 	if (rv < 0)
 		errx(1, "session: %s", strerror(-rv));
@@ -366,6 +381,8 @@ main(int argc, char *argv[])
 		mbt_session_enable_lsd(session);
 	if (use_dht)
 		mbt_session_enable_dht(session);
+	if (boot_host && (rv = mbt_session_dht_bootstrap(session, boot_host, boot_port)) < 0)
+		errx(1, "bootstrap %s:%u: %s", boot_host, boot_port, strerror(-rv));
 
 	/* Add torrent or magnet */
 	struct mbt_add_torrent_cfg add = {.no_storage = meta_dir != NULL};

@@ -120,6 +120,8 @@ hybrid_create_test = executable('hybrid_create_test', 'hybrid_create_test.c', li
 test('hybrid_create', hybrid_create_test, timeout: 60)
 hybrid_plen_test = executable('hybrid_plen_test', ['hybrid_plen_test.c', '../hybrid.c', '../merkle.c'], link_with: [libmbt], include_directories: [mbt_inc, include_directories('..')], dependencies: deps)
 test('hybrid_plen', hybrid_plen_test)
+dht_v2_test = executable('dht_v2_test', 'dht_v2_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('dht_v2', dht_v2_test, timeout: 120)
 tracker_store_test = executable('tracker_store_test', 'tracker_store_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_store', tracker_store_test, timeout: 60)
 dht_many_test = executable('dht_many_test', 'dht_many_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
