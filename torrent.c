@@ -3603,11 +3603,13 @@ mbt_torrent_infohash_v2(struct mbt_torrent *t)
 	return t->ih_v2;
 }
 
-/* A v2-only torrent has one swarm, and t->ih is its hash already. */
+/* A second swarm hash, or NULL when t->ih is the v2 swarm hash already. */
 struct mbt_infohash *
 torrent_swarm_v2(struct mbt_torrent *t)
 {
-	return t->v2_only ? NULL : t->swarm_v2;
+	if (t->v2_only || !t->swarm_v2 || mbt_infohash_cmp(t->swarm_v2, t->ih) == 0)
+		return NULL;
+	return t->swarm_v2;
 }
 
 /* Take the BEP 52 hash, from metadata or a magnet. */

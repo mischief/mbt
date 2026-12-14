@@ -243,6 +243,8 @@ peer_recv_handshake(struct mbt_peer *p)
 		t = p->ih;
 		p->ih = p->ih_alt;
 		p->ih_alt = t;
+		mbt_log_debug(MBT_LOG_PEER, "%s:%hu: answered with the other swarm hash",
+		              p->addr, p->conn_port);
 	}
 
 	mbt_unpack_mem(&pk, p->their_id, 20);
