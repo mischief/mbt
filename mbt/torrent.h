@@ -76,6 +76,8 @@ MBT_API int mbt_torrent_set_metadata(struct mbt_torrent *t, const void *info, si
 
 /* Add a connected peer — torrent takes ownership of conn */
 MBT_API int mbt_torrent_add_peer(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer_source source);
+/* BEP 52: the SHA-256 infohash of a hybrid torrent, or NULL. */
+MBT_API struct mbt_infohash *mbt_torrent_infohash_v2(struct mbt_torrent *t);
 MBT_API int mbt_torrent_add_peer_incoming(struct mbt_torrent *t, struct mbt_conn *conn,
                                   const uint8_t ext[8], const uint8_t their_id[20]);
 MBT_API struct mbt_peerdb *mbt_torrent_peerdb(struct mbt_torrent *t);

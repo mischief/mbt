@@ -119,6 +119,8 @@ struct torrent_peer {
 struct mbt_torrent {
 	struct mbt_ev *ev;
 	struct mbt_infohash *ih;
+	struct mbt_infohash *ih_v2;   /* BEP 52 SHA-256, or NULL */
+	struct mbt_infohash *swarm_v2; /* the first 20 bytes of ih_v2, as a SHA-1 type */
 	struct mbt_session *session; /* owning session (NULL if standalone) */
 	uint8_t peer_id[20];
 
@@ -2504,6 +2506,8 @@ mbt_torrent_free(struct mbt_torrent *t)
 	}
 	free(t->data_dir);
 	mbt_infohash_unref(t->ih);
+	mbt_infohash_unrefp(&t->ih_v2);
+	mbt_infohash_unrefp(&t->swarm_v2);
 	mbt_ratelimit_free(t->upload_limit);
 	mbt_ratelimit_free(t->download_limit);
 	if (t->storage_h && t->storage->ops->close)
@@ -2637,6 +2641,8 @@ metadata_parse(struct mbt_torrent *t, const void *info, size_t len)
 	t->piece_count = in.piece_count;
 	t->pieces_hash_len = (size_t)in.piece_count * 20;
 	t->pieces_hash = t->metadata + in.pieces_off;
+	if (in.meta_version == 2)
+		return torrent_set_v2(t, in.sha256);
 	return 0;
 }
 
@@ -2959,6 +2965,15 @@ int
 mbt_torrent_add_peer_incoming(struct mbt_torrent *t, struct mbt_conn *conn,
                               const uint8_t ext[8], const uint8_t their_id[20])
 {
+	return torrent_add_peer_incoming_ih(t, conn, ext, their_id, t->ih);
+}
+
+/* An incoming peer that asked for ih: the v1 hash or the v2 swarm hash. */
+int
+torrent_add_peer_incoming_ih(struct mbt_torrent *t, struct mbt_conn *conn,
+                             const uint8_t ext[8], const uint8_t their_id[20],
+                             struct mbt_infohash *ih)
+{
 	struct torrent_peer *tp;
 	struct mbt_peer *peer;
 	int rv;
@@ -2969,7 +2984,7 @@ mbt_torrent_add_peer_incoming(struct mbt_torrent *t, struct mbt_conn *conn,
 	TAILQ_INIT(&tp->pending_sends);
 	tp->am_choking = 1; /* BEP 3: connections start choked */
 
-	rv = mbt_peer_new_incoming(&peer, t->ev, conn, t->ih, t->peer_id,
+	rv = mbt_peer_new_incoming(&peer, t->ev, conn, ih, t->peer_id,
 	                           t->piece_count, MBT_SOURCE_INCOMING, ext, their_id,
 	                           t->metadata_len, mbt_session_listen_port(t->session),
 	                           &torrent_peer_cbs, t);
@@ -3001,6 +3016,43 @@ struct mbt_infohash *
 mbt_torrent_infohash(struct mbt_torrent *t)
 {
 	return t->ih;
+}
+
+struct mbt_infohash *
+mbt_torrent_infohash_v2(struct mbt_torrent *t)
+{
+	return t->ih_v2;
+}
+
+struct mbt_infohash *
+torrent_swarm_v2(struct mbt_torrent *t)
+{
+	return t->swarm_v2;
+}
+
+/* Take the BEP 52 hash, from metadata or a magnet. */
+int
+torrent_set_v2(struct mbt_torrent *t, const uint8_t sha256[32])
+{
+	struct mbt_infohash *v2, *swarm;
+	char hex[65];
+	int rv;
+
+	if (t->ih_v2 && memcmp(t->ih_v2->hash_sha256, sha256, 32) == 0)
+		return 0;
+	mbt_hex_encode((unsigned char *)sha256, 32, hex, sizeof(hex));
+	if ((rv = mbt_infohash_new(&v2, MBT_INFOHASH_SHA256, hex)) < 0)
+		return rv;
+	hex[40] = '\0';
+	if ((rv = mbt_infohash_new(&swarm, MBT_INFOHASH_SHA1, hex)) < 0) {
+		mbt_infohash_unref(v2);
+		return rv;
+	}
+	mbt_infohash_unrefp(&t->ih_v2);
+	mbt_infohash_unrefp(&t->swarm_v2);
+	t->ih_v2 = v2;
+	t->swarm_v2 = swarm;
+	return 0;
 }
 
 mbt_picker_fn

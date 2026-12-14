@@ -814,13 +814,36 @@ session_generate_peer_id(uint8_t *id)
 	arc4random_buf(id + 8, 12);
 }
 
+/* A hybrid torrent is in two swarms: the v1 hash and the BEP 52 v2 hash. */
 static struct session_torrent *
 session_find(struct mbt_session *s, struct mbt_infohash *ih)
 {
 	struct session_torrent *st;
 	STAILQ_FOREACH(st, &s->torrents, next) {
-		if (mbt_infohash_cmp(st->ih, ih) == 0)
+		struct mbt_infohash *v2 = st->torrent ? torrent_swarm_v2(st->torrent) : NULL;
+
+		if (mbt_infohash_cmp(st->ih, ih) == 0 || (v2 && mbt_infohash_cmp(v2, ih) == 0))
 			return st;
+	}
+	return NULL;
+}
+
+/* The torrent and swarm hash that a handshake asks for. */
+static struct session_torrent *
+session_find_hash(struct mbt_session *s, const uint8_t hash[20], struct mbt_infohash **ih)
+{
+	struct session_torrent *st;
+	STAILQ_FOREACH(st, &s->torrents, next) {
+		struct mbt_infohash *v2 = st->torrent ? torrent_swarm_v2(st->torrent) : NULL;
+
+		if (memcmp(st->ih->hash_sha1, hash, 20) == 0) {
+			*ih = st->ih;
+			return st;
+		}
+		if (v2 && memcmp(v2->hash_sha1, hash, 20) == 0) {
+			*ih = v2;
+			return st;
+		}
 	}
 	return NULL;
 }
@@ -922,11 +945,8 @@ pending_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 		return;
 	}
 
-	struct session_torrent *st;
-	STAILQ_FOREACH(st, &s->torrents, next) {
-		if (memcmp(st->ih->hash_sha1, hash, 20) == 0)
-			break;
-	}
+	struct mbt_infohash *want = NULL;
+	struct session_torrent *st = session_find_hash(s, hash, &want);
 	if (!st) {
 		pending_accept_free(pa, 1);
 		return;
@@ -958,7 +978,7 @@ pending_accept_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 	int rv = mbt_conn_new(s->ev, &conn, cfd, NULL, NULL, NULL);
 	if (rv < 0) { close(cfd); return; }
 
-	rv = mbt_torrent_add_peer_incoming(st->torrent, conn, ext, their_id);
+	rv = torrent_add_peer_incoming_ih(st->torrent, conn, ext, their_id, want);
 	if (rv < 0)
 		mbt_conn_free(conn);
 }
@@ -1007,16 +1027,20 @@ session_mse_lookup(const uint8_t hash[20], uint8_t skey[20], void *arg)
 	struct session_torrent *st;
 
 	STAILQ_FOREACH(st, &s->torrents, next) {
-		uint8_t got[20];
-		SHA1_CTX ctx;
+		struct mbt_infohash *ids[2] = {st->ih, torrent_swarm_v2(st->torrent)};
 
-		SHA1Init(&ctx);
-		SHA1Update(&ctx, (const uint8_t *)"req2", 4);
-		SHA1Update(&ctx, st->ih->hash_sha1, 20);
-		SHA1Final(got, &ctx);
-		if (memcmp(got, hash, 20) == 0) {
-			memcpy(skey, st->ih->hash_sha1, 20);
-			return 0;
+		for (int i = 0; i < 2 && ids[i]; i++) {
+			uint8_t got[20];
+			SHA1_CTX ctx;
+
+			SHA1Init(&ctx);
+			SHA1Update(&ctx, (const uint8_t *)"req2", 4);
+			SHA1Update(&ctx, ids[i]->hash_sha1, 20);
+			SHA1Final(got, &ctx);
+			if (memcmp(got, hash, 20) == 0) {
+				memcpy(skey, ids[i]->hash_sha1, 20);
+				return 0;
+			}
 		}
 	}
 	return -ENOENT;
@@ -1084,11 +1108,8 @@ pending_utp_read(struct mbt_conn *c, void *v)
 		return;
 	}
 
-	struct session_torrent *st;
-	STAILQ_FOREACH(st, &s->torrents, next) {
-		if (memcmp(st->ih->hash_sha1, hash, 20) == 0)
-			break;
-	}
+	struct mbt_infohash *want = NULL;
+	struct session_torrent *st = session_find_hash(s, hash, &want);
 	if (!st) {
 		pending_utp_accept_free(pa, 1);
 		return;
@@ -1113,7 +1134,7 @@ pending_utp_read(struct mbt_conn *c, void *v)
 	struct mbt_conn *conn = pa->conn;
 	pending_utp_accept_free(pa, 0); /* conn ownership transferred to torrent */
 
-	int rv = mbt_torrent_add_peer_incoming(st->torrent, conn, ext, their_id);
+	int rv = torrent_add_peer_incoming_ih(st->torrent, conn, ext, their_id, want);
 	if (rv < 0)
 		mbt_conn_free(conn);
 }
@@ -1874,6 +1895,10 @@ session_dht_pump_cb(struct mbt_ev_timer *timer, void *v)
 	       (st = session_dht_next(s)) != NULL) {
 		int announce = (st->dht_want & DHT_WANT_ANNOUNCE) != 0;
 		int rv = session_dht_start(s, st->ih, announce, st->dht_class == DHT_Q_SEED);
+		struct mbt_infohash *v2 = torrent_swarm_v2(st->torrent);
+
+		if (rv >= 0 && v2)
+			session_dht_start(s, v2, announce, st->dht_class == DHT_Q_SEED);
 
 		TAILQ_REMOVE(&s->dht_queue[st->dht_class], st, dht_entry);
 		st->dht_want = 0;
@@ -2129,6 +2154,7 @@ struct announce_ctx {
 	int peers;
 	int in_call;             /* inside mbt_tracker_announce */
 	int done;
+	int v2;                  /* BEP 52 swarm announce: peers only, no status */
 };
 
 static void
@@ -2345,6 +2371,17 @@ session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *ar
 	struct session_torrent *st = session_find(s, ih);
 	struct mbt_tracker_status *ts = session_tracker_status(st, ctx->url);
 
+	/* The v1 announce to the same tracker keeps the status and the timer. */
+	if (ctx->v2) {
+		ctx->done = 1;
+		if (!ctx->in_call) {
+			LIST_REMOVE(ctx, entry);
+			free(ctx->url);
+			free(ctx);
+		}
+		return;
+	}
+
 	if (ts) {
 		ts->pending = 0;
 		ts->last_reply = time(NULL);
@@ -2412,6 +2449,37 @@ session_stop_done_cb(struct mbt_infohash *ih, int err, int interval, void *arg)
 		s->stops_pending--;
 }
 
+/* A hybrid torrent also announces its BEP 52 swarm hash to each tracker. */
+static void
+session_announce_v2(struct mbt_session *s, struct session_torrent *st,
+                    const struct mbt_tracker_request *v1, int i)
+{
+	struct mbt_infohash *v2 = torrent_swarm_v2(st->torrent);
+	struct mbt_tracker_request treq = *v1;
+	struct announce_ctx *ctx;
+	int rv;
+
+	if (!v2 || (ctx = calloc(1, sizeof(*ctx))) == NULL)
+		return;
+	if ((ctx->url = strdup(st->trackers[i])) == NULL) {
+		free(ctx);
+		return;
+	}
+	ctx->s = s;
+	ctx->v2 = 1;
+	LIST_INSERT_HEAD(&s->announces, ctx, entry);
+	treq.ih = v2;
+	treq.arg = ctx;
+	ctx->in_call = 1;
+	rv = mbt_tracker_announce(st->trackers[i], &treq, s->http, s->http_arg);
+	ctx->in_call = 0;
+	if (rv < 0 || ctx->done) {
+		LIST_REMOVE(ctx, entry);
+		free(ctx->url);
+		free(ctx);
+	}
+}
+
 /* Tell trackers that this client left. The torrent can go before the reply. */
 static void
 session_send_stopped(struct mbt_session *s, struct session_torrent *st)
@@ -2441,6 +2509,13 @@ session_send_stopped(struct mbt_session *s, struct session_torrent *st)
 		s->stops_pending++;
 		if (mbt_tracker_announce(st->trackers[i], &treq, s->http, s->http_arg) < 0)
 			s->stops_pending--;
+	}
+	if ((treq.ih = torrent_swarm_v2(st->torrent)) != NULL) {
+		for (int i = 0; i < st->tracker_count; i++) {
+			s->stops_pending++;
+			if (mbt_tracker_announce(st->trackers[i], &treq, s->http, s->http_arg) < 0)
+				s->stops_pending--;
+		}
 	}
 }
 
@@ -2599,6 +2674,7 @@ session_announce_now(struct mbt_session *s, struct session_torrent *st)
 			free(ctx->url);
 			free(ctx);
 		}
+		session_announce_v2(s, st, &treq, i);
 	}
 }
 
@@ -2929,6 +3005,14 @@ mbt_session_add_magnet(struct mbt_session *s, const char *uri,
 		mbt_infohash_unref(ih);
 		mbt_magnet_free(&m);
 		return rv;
+	}
+
+	/* BEP 52: a hybrid magnet joins the v2 swarm before the metadata comes. */
+	if (m.infohash_v2_hex[0]) {
+		uint8_t v2[32];
+
+		if (mbt_hex_decode(v2, sizeof(v2), m.infohash_v2_hex) == sizeof(v2))
+			(void)torrent_set_v2(t, v2);
 	}
 
 	/* Connect peer hints (from x.pe in magnet URI) */

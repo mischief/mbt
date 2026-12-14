@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: ISC
+/*
+ * A BEP 52 hybrid torrent is in two swarms. Its tracker sees both hashes, and
+ * a peer that asks for either one gets a handshake with the hash it asked for.
+ */
+#include <arpa/inet.h>
+#include <assert.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sha1.h>
+#include <sha2.h>
+#include <unistd.h>
+
+#include "mbt/be.h"
+#include "mbt/event.h"
+#include "mbt/infohash.h"
+#include "mbt/session.h"
+#include "mbt/storage.h"
+#include "mbt/torrent.h"
+#include "mbt/tracker_server.h"
+#include "test_util.h"
+
+#define PLEN 16384
+#define LEN 20000
+#define WAIT_STEPS 1000         /* 10 seconds at 10 ms */
+
+static struct mbt_ev *ev;
+static char tmpdir[] = "/tmp/mbt_hybrid_XXXXXX";
+static uint8_t data[LEN];
+static uint8_t v1[20], v2[32];
+
+/* A single-file hybrid torrent "h" with one tracker. */
+static void
+make_torrent(uint16_t tracker_port, unsigned char **out, size_t *out_len)
+{
+	struct mbt_be_value *root, *info, *tree, *file, *leaf;
+	uint8_t pieces[40], leaves[64], froot[32];
+	unsigned char *enc;
+	size_t enc_len;
+	char url[64];
+	SHA2_CTX c2;
+	SHA1_CTX c1;
+
+	for (int i = 0; i < 2; i++) {
+		size_t off = (size_t)i * PLEN, n = i ? LEN - PLEN : PLEN;
+
+		SHA1Init(&c1);
+		SHA1Update(&c1, data + off, n);
+		SHA1Final(pieces + i * 20, &c1);
+		SHA256Init(&c2);
+		SHA256Update(&c2, data + off, n);
+		SHA256Final(leaves + i * 32, &c2);
+	}
+	/* One block per piece: the root is the hash of the two block hashes. */
+	SHA256Init(&c2);
+	SHA256Update(&c2, leaves, 64);
+	SHA256Final(froot, &c2);
+
+	assert(mbt_be_dict_new(&leaf) == 0);
+	assert(mbt_be_dict_append_number(leaf, "length", LEN) == 0);
+	assert(mbt_be_dict_append_string(leaf, "pieces root", froot, 32) == 0);
+	assert(mbt_be_dict_new(&file) == 0);
+	assert(mbt_be_dict_append_key(file, "", 0, leaf) == 0);
+	assert(mbt_be_dict_new(&tree) == 0);
+	assert(mbt_be_dict_append(tree, "h", file) == 0);
+	assert(mbt_be_dict_new(&info) == 0);
+	assert(mbt_be_dict_append(info, "file tree", tree) == 0);
+	assert(mbt_be_dict_append_number(info, "length", LEN) == 0);
+	assert(mbt_be_dict_append_number(info, "meta version", 2) == 0);
+	assert(mbt_be_dict_append_string(info, "name", "h", 1) == 0);
+	assert(mbt_be_dict_append_number(info, "piece length", PLEN) == 0);
+	assert(mbt_be_dict_append_string(info, "pieces", pieces, sizeof(pieces)) == 0);
+	assert(mbt_be_value_encode(info, &enc, &enc_len) == 0);
+	SHA1Init(&c1);
+	SHA1Update(&c1, enc, enc_len);
+	SHA1Final(v1, &c1);
+	SHA256Init(&c2);
+	SHA256Update(&c2, enc, enc_len);
+	SHA256Final(v2, &c2);
+	free(enc);
+
+	snprintf(url, sizeof(url), "udp://127.0.0.1:%hu/announce", tracker_port);
+	assert(mbt_be_dict_new(&root) == 0);
+	assert(mbt_be_dict_append_string(root, "announce", url, strlen(url)) == 0);
+	assert(mbt_be_dict_append(root, "info", info) == 0);
+	assert(mbt_be_value_encode(root, out, out_len) == 0);
+	mbt_be_unref(leaf);
+	mbt_be_unref(file);
+	mbt_be_unref(tree);
+	mbt_be_unref(info);
+	mbt_be_unref(root);
+}
+
+/* Send a handshake for hash. Return 1 and the reply's hash, or 0 if refused. */
+static int
+handshake(uint16_t port, const uint8_t hash[20], uint8_t got[20])
+{
+	struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(port)};
+	uint8_t hs[68] = {19}, reply[68];
+	size_t n = 0;
+	int fd;
+
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	memcpy(hs + 1, "BitTorrent protocol", 19);
+	memcpy(hs + 28, hash, 20);
+	memcpy(hs + 48, "-XX0000-hybridtest00", 20);
+	assert((fd = test_connect(ev, &sa)) >= 0);
+	assert(send(fd, hs, sizeof(hs), 0) == (ssize_t)sizeof(hs));
+	for (int i = 0; i < WAIT_STEPS && n < sizeof(reply); i++) {
+		ssize_t r = recv(fd, reply + n, sizeof(reply) - n, MSG_DONTWAIT);
+
+		if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK))
+			break;
+		if (r > 0)
+			n += (size_t)r;
+		else
+			mbt_ev_step(ev, 10);
+	}
+	close(fd);
+	if (n < sizeof(reply))
+		return 0;
+	memcpy(got, reply + 28, 20);
+	return 1;
+}
+
+int
+main(void)
+{
+	struct mbt_tracker_server *ts;
+	struct mbt_session *s;
+	struct mbt_torrent *t;
+	unsigned char *enc;
+	size_t enc_len;
+	uint8_t got[20], other[20];
+	char path[300];
+	FILE *fp;
+
+	for (size_t i = 0; i < sizeof(data); i++)
+		data[i] = (uint8_t)(i * 7 + i / 300);
+	assert(mkdtemp(tmpdir));
+	snprintf(path, sizeof(path), "%s/h", tmpdir);
+	assert((fp = fopen(path, "wb")) != NULL);
+	assert(fwrite(data, 1, sizeof(data), fp) == sizeof(data));
+	fclose(fp);
+
+	assert(mbt_ev_new_default(&ev) == 0);
+	assert(mbt_tracker_server_new(&ts, ev, 0, NULL) == 0);
+	make_torrent(mbt_tracker_server_port(ts), &enc, &enc_len);
+
+	struct mbt_storage *st = mbt_storage_file_new(tmpdir);
+	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .default_storage = st};
+
+	assert(st);
+	assert(mbt_session_new(&s, &cfg) == 0);
+	mbt_storage_unref(st);
+	assert(mbt_session_add_torrent_buf(s, enc, enc_len, NULL, &t) == 0);
+	test_wait_verified(ev, t);
+	assert(mbt_torrent_complete(t));
+	assert(mbt_torrent_infohash_v2(t) != NULL);
+	assert(memcmp(mbt_torrent_infohash_v2(t)->hash_sha256, v2, 32) == 0);
+
+	/* The tracker gets an announce for each swarm. */
+	for (int i = 0; i < WAIT_STEPS && mbt_tracker_server_num_torrents(ts) < 2; i++)
+		mbt_ev_step(ev, 10);
+	printf("hybrid_swarm: tracker swarms %d\n", mbt_tracker_server_num_torrents(ts));
+	assert(mbt_tracker_server_num_torrents(ts) == 2);
+
+	/* Each handshake gets its own hash back. */
+	assert(handshake(mbt_session_listen_port(s), v2, got));
+	assert(memcmp(got, v2, 20) == 0);
+	assert(handshake(mbt_session_listen_port(s), v1, got));
+	assert(memcmp(got, v1, 20) == 0);
+	memset(other, 0x5a, sizeof(other));
+	assert(!handshake(mbt_session_listen_port(s), other, got));
+
+	mbt_session_free(s);
+	mbt_tracker_server_free(ts);
+	mbt_ev_destroy(ev);
+	free(enc);
+	snprintf(path, sizeof(path), "rm -rf %s", tmpdir);
+	assert(system(path) == 0);
+	puts("hybrid_swarm: ok");
+	return 0;
+}

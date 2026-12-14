@@ -106,6 +106,8 @@ tracker_server_test = executable('tracker_server_test', 'tracker_server_test.c',
 test('tracker_server', tracker_server_test, timeout: 15)
 tracker_stop_test = executable('tracker_stop_test', 'tracker_stop_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_stop', tracker_stop_test, timeout: 30)
+hybrid_swarm_test = executable('hybrid_swarm_test', 'hybrid_swarm_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('hybrid_swarm', hybrid_swarm_test, timeout: 60)
 tracker_store_test = executable('tracker_store_test', 'tracker_store_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_store', tracker_store_test, timeout: 60)
 dht_many_test = executable('dht_many_test', 'dht_many_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
