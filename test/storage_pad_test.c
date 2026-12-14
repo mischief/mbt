@@ -170,6 +170,11 @@ main(void)
 	assert(mbt_torrent_complete(st));
 	assert(mbt_torrent_file_count(st) == 4);
 	assert(mbt_torrent_file(st, 1)->pad && mbt_torrent_file(st, 2)->pad);
+	/* Padding is not data. */
+	assert(mbt_torrent_data_length(st) == A_LEN + B_LEN);
+	assert(mbt_torrent_piece_data_length(st, 0) == A_LEN);
+	assert(mbt_torrent_piece_data_length(st, 1) == B_LEN);
+	assert(mbt_torrent_piece_data_length(st, 2) == 0);
 
 	assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, NULL) == 0);
 	struct mbt_torrent *lt = mbt_session_torrent_first(leech);

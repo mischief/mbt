@@ -160,8 +160,9 @@ draw_detail(void)
 	float pct = total ? (100.0f * have / total) : 0;
 	int peers = mbt_torrent_peer_count(t);
 	uint32_t plen = mbt_torrent_piece_length(t);
-	uint64_t total_bytes = (uint64_t)total * plen;
-	uint64_t have_bytes = (uint64_t)have * plen;
+	/* Padding is not data: show the bytes of real files. */
+	uint64_t total_bytes = mbt_torrent_data_length(t);
+	uint64_t have_bytes = total ? total_bytes * have / total : 0;
 
 	const char *views[] = {"Overview", "Peers", "Pieces", "Log"};
 	{

@@ -558,6 +558,17 @@ struct mbt_infohash *mbt_metainfo_infohash(struct mbt_metainfo *mi) { return mi-
 uint32_t mbt_metainfo_piece_count(struct mbt_metainfo *mi) { return mi->piece_count; }
 uint32_t mbt_metainfo_piece_length(struct mbt_metainfo *mi) { return mi->piece_length; }
 uint64_t mbt_metainfo_total_length(struct mbt_metainfo *mi) { return mi->total_length; }
+
+uint64_t
+mbt_metainfo_data_length(struct mbt_metainfo *mi)
+{
+	uint64_t n = 0;
+
+	for (int i = 0; i < mi->file_count; i++)
+		if (!mi->files[i].pad)
+			n += mi->files[i].length;
+	return n;
+}
 int mbt_metainfo_file_count(struct mbt_metainfo *mi) { return mi->file_count; }
 const char *mbt_metainfo_file_path(struct mbt_metainfo *mi, int idx) { return (idx < mi->file_count) ? mi->files[idx].path : NULL; }
 uint64_t mbt_metainfo_file_length(struct mbt_metainfo *mi, int idx) { return (idx < mi->file_count) ? mi->files[idx].length : 0; }

@@ -32,6 +32,8 @@
 .Nm mbt_torrent_peer_at ,
 .Nm mbt_torrent_has_piece ,
 .Nm mbt_torrent_piece_size ,
+.Nm mbt_torrent_piece_data_length ,
+.Nm mbt_torrent_data_length ,
 .Nm mbt_torrent_read_piece ,
 .Nm mbt_torrent_set_storage ,
 .Nm mbt_torrent_move_storage ,
@@ -101,6 +103,10 @@
 .Fn mbt_torrent_has_piece "struct mbt_torrent *t" "uint32_t piece"
 .Ft size_t
 .Fn mbt_torrent_piece_size "struct mbt_torrent *t" "uint32_t piece"
+.Ft size_t
+.Fn mbt_torrent_piece_data_length "struct mbt_torrent *t" "uint32_t piece"
+.Ft uint64_t
+.Fn mbt_torrent_data_length "struct mbt_torrent *t"
 .Ft int
 .Fn mbt_torrent_read_piece "struct mbt_torrent *t" "uint32_t piece" "void *buf" "size_t len"
 .Ft int
@@ -349,6 +355,10 @@ Errors are negative.
 .Ss Reading pieces
 .Fn mbt_torrent_piece_size
 returns the bytes in a piece, or 0 for an index out of range.
+.Fn mbt_torrent_piece_data_length
+returns the bytes of the piece in real files, and
+.Fn mbt_torrent_data_length
+the bytes of all real files: BEP 47 padding does not count.
 The last piece can be short.
 .Pp
 .Fn mbt_torrent_read_piece

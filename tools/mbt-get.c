@@ -70,7 +70,8 @@ on_piece(struct mbt_torrent *t, uint32_t piece, void *arg)
 {
 	(void)arg;
 
-	uint64_t plen = mbt_torrent_piece_size(t, piece);
+	/* Padding is not data, so it counts toward neither the rate nor the total. */
+	uint64_t plen = mbt_torrent_piece_data_length(t, piece);
 	uint64_t now = now_ms();
 	uint64_t sec = now / 1000;
 

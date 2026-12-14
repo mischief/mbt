@@ -3713,6 +3713,40 @@ mbt_torrent_piece_size(struct mbt_torrent *t, uint32_t piece)
 	return piece_length_for(t, piece);
 }
 
+uint64_t
+mbt_torrent_data_length(struct mbt_torrent *t)
+{
+	uint64_t n = 0;
+
+	for (int i = 0; i < t->file_count; i++)
+		if (!t->files[i].pad)
+			n += t->files[i].length;
+	return n;
+}
+
+/* The bytes of a piece in real files: padding does not count. */
+size_t
+mbt_torrent_piece_data_length(struct mbt_torrent *t, uint32_t piece)
+{
+	uint64_t start, end, n = 0;
+
+	if (piece >= t->piece_count)
+		return 0;
+	start = (uint64_t)piece * t->piece_length;
+	end = start + piece_length_for(t, piece);
+	for (int i = 0; i < t->file_count; i++) {
+		const struct mbt_file *f = &t->files[i];
+		uint64_t a = f->offset > start ? f->offset : start;
+		uint64_t b = f->offset + f->length < end ? f->offset + f->length : end;
+
+		if (f->offset >= end)
+			break;
+		if (!f->pad && b > a)
+			n += b - a;
+	}
+	return (size_t)n;
+}
+
 int
 mbt_torrent_read_piece(struct mbt_torrent *t, uint32_t piece, void *buf, size_t len)
 {

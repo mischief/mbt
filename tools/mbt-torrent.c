@@ -42,7 +42,7 @@ cmd_show(const char *path)
 	}
 	printf("Piece size: %u (%u KiB)\n", mbt_metainfo_piece_length(mi), mbt_metainfo_piece_length(mi) / 1024);
 	printf("Pieces:     %u\n", mbt_metainfo_piece_count(mi));
-	printf("Size:       %lu bytes\n", (unsigned long)mbt_metainfo_total_length(mi));
+	printf("Size:       %lu bytes\n", (unsigned long)mbt_metainfo_data_length(mi));
 
 	if (mbt_metainfo_file_count(mi) > 1) {
 		int npad = 0;
@@ -175,7 +175,7 @@ cmd_create(int argc, char **argv)
 
 	fprintf(stderr, "Created %s: %s (%lu bytes, %u pieces)\n",
 	        outpath, mbt_metainfo_name(mi),
-	        (unsigned long)mbt_metainfo_total_length(mi),
+	        (unsigned long)mbt_metainfo_data_length(mi),
 	        mbt_metainfo_piece_count(mi));
 
 	free(encoded);

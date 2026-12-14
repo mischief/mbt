@@ -32,6 +32,7 @@
 .Nm mbt_metainfo_file_path ,
 .Nm mbt_metainfo_file_length ,
 .Nm mbt_metainfo_file_pad ,
+.Nm mbt_metainfo_data_length ,
 .Nm mbt_metainfo_tracker_count ,
 .Nm mbt_metainfo_tracker ,
 .Nm mbt_metainfo_is_private ,
@@ -102,6 +103,8 @@
 .Fn mbt_metainfo_file_length "struct mbt_metainfo *mi" "int idx"
 .Ft int
 .Fn mbt_metainfo_file_pad "struct mbt_metainfo *mi" "int idx"
+.Ft uint64_t
+.Fn mbt_metainfo_data_length "struct mbt_metainfo *mi"
 .Ft int
 .Fn mbt_metainfo_tracker_count "struct mbt_metainfo *mi"
 .Ft const char *
@@ -168,7 +171,10 @@ in its
 .Dq attr .
 A padding file holds only zeros.
 Its length is part of
-.Fn mbt_metainfo_total_length .
+.Fn mbt_metainfo_total_length ,
+but not of
+.Fn mbt_metainfo_data_length ,
+the bytes of real files.
 .Pp
 A BEP 52 hybrid torrent has
 .Dq meta version

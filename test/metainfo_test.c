@@ -206,6 +206,7 @@ test_pad(void)
 	assert(!mbt_metainfo_file_pad(mi, 2));
 	assert(!mbt_metainfo_file_pad(mi, 3));
 	assert(mbt_metainfo_total_length(mi) == 18);
+	assert(mbt_metainfo_data_length(mi) == 5);
 	assert(mbt_metainfo_encode(mi, &buf, &len) == 0);
 	assert(memmem(buf, len, "d4:attr1:p6:lengthi13e", 22) != NULL);
 	assert(mbt_metainfo_parse(&mi2, buf, len) == 0);
