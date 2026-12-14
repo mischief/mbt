@@ -183,11 +183,15 @@ draw_detail(void)
 		/* Overview */
 		const char *state_str[] = {"init", "verifying", "downloading", "STALLED", "seeding"};
 		enum mbt_torrent_state st = mbt_torrent_state(t);
-		mvwprintw(win_detail, 1, 1, "Progress: %u/%u pieces (%.1f%%)  %.1f/%.1f MB  [%s]%s",
+		/* A v2-only torrent goes by the first 20 bytes of its v2 hash. */
+		const char *ver = !mbt_torrent_infohash_v2(t) ? "" :
+		    memcmp(mbt_torrent_infohash(t)->hash_sha1,
+		           mbt_torrent_infohash_v2(t)->hash_sha256, 20) == 0 ? "  [v2]" : "  [hybrid]";
+		mvwprintw(win_detail, 1, 1, "Progress: %u/%u pieces (%.1f%%)  %.1f/%.1f MB  [%s]%s%s",
 		          have, total, pct,
 		          have_bytes / (1024.0*1024.0), total_bytes / (1024.0*1024.0),
 		          state_str[st],
-		          mbt_torrent_is_private(t) ? "  [private]" : "");
+		          mbt_torrent_is_private(t) ? "  [private]" : "", ver);
 		mvwprintw(win_detail, 2, 1, "Peers: %d  Rate: %.0f KB/s  Piece size: %u KB  Listen: %u",
 		          peers, dl_rate_kbps, plen / 1024, mbt_session_listen_port(session));
 		/* Progress bar */
@@ -241,6 +245,7 @@ draw_detail(void)
 			if (ps.interested) flags[fi++] = 'I';
 			if (ps.snubbed) flags[fi++] = 'S';
 			if (ps.utp) flags[fi++] = 'u';
+			if (ps.v2) flags[fi++] = '2';
 			flags[fi] = 0;
 			char endpoint[64];
 			if (strchr(ps.addr, ':'))

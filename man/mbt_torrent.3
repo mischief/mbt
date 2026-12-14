@@ -242,6 +242,9 @@ from 0, and returns -1 past the last one.
 is the listen port the peer sent, or 0.
 .Va conn_port
 is the remote port of the connection.
+.Va v2
+is nonzero for a peer in the BEP 52 v2 swarm: it gave the v2 hash in its
+handshake, or the torrent is v2-only.
 .Va dial_port
 is the port to dial the peer again, or 0 when unknown:
 .Va conn_port

@@ -98,8 +98,17 @@ make_torrent(uint16_t tracker_port, unsigned char **out, size_t *out_len)
 }
 
 /* Send a handshake for hash. Return 1 and the reply's hash, or 0 if refused. */
+static int handshake_fd(uint16_t port, const uint8_t hash[20], uint8_t got[20], int keep);
+
 static int
 handshake(uint16_t port, const uint8_t hash[20], uint8_t got[20])
+{
+	return handshake_fd(port, hash, got, 0);
+}
+
+/* With keep, the connection stays open and its fd is returned. */
+static int
+handshake_fd(uint16_t port, const uint8_t hash[20], uint8_t got[20], int keep)
 {
 	struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(port)};
 	uint8_t hs[68] = {19}, reply[68];
@@ -110,6 +119,7 @@ handshake(uint16_t port, const uint8_t hash[20], uint8_t got[20])
 	memcpy(hs + 1, "BitTorrent protocol", 19);
 	memcpy(hs + 28, hash, 20);
 	memcpy(hs + 48, "-XX0000-hybridtest00", 20);
+	hs[67] = hash[0];   /* one peer id per hash */
 	assert((fd = test_connect(ev, &sa)) >= 0);
 	assert(send(fd, hs, sizeof(hs), 0) == (ssize_t)sizeof(hs));
 	for (int i = 0; i < WAIT_STEPS && n < sizeof(reply); i++) {
@@ -122,11 +132,12 @@ handshake(uint16_t port, const uint8_t hash[20], uint8_t got[20])
 		else
 			mbt_ev_step(ev, 10);
 	}
-	close(fd);
+	if (!keep)
+		close(fd);
 	if (n < sizeof(reply))
 		return 0;
 	memcpy(got, reply + 28, 20);
-	return 1;
+	return keep ? fd : 1;
 }
 
 int
@@ -178,6 +189,29 @@ main(void)
 	assert(memcmp(got, v1, 20) == 0);
 	memset(other, 0x5a, sizeof(other));
 	assert(!handshake(mbt_session_listen_port(s), other, got));
+
+	/* Peer stats tell a peer in the v2 swarm from one in the v1 swarm. */
+	{
+		struct mbt_peer_stats ps;
+		int fd2 = handshake_fd(mbt_session_listen_port(s), v2, got, 1);
+		int fd1, n = 0;
+
+		assert(fd2 > 0);
+		for (int i = 0; i < WAIT_STEPS && mbt_torrent_peer_count(t) < 1; i++)
+			mbt_ev_step(ev, 10);
+		assert(mbt_torrent_peer_stats(t, 0, &ps) == 0 && ps.v2);
+		fd1 = handshake_fd(mbt_session_listen_port(s), v1, got, 1);
+		assert(fd1 > 0);
+		for (int i = 0; i < WAIT_STEPS && mbt_torrent_peer_count(t) < 2; i++)
+			mbt_ev_step(ev, 10);
+		for (int i = 0; i < mbt_torrent_peer_count(t); i++) {
+			assert(mbt_torrent_peer_stats(t, i, &ps) == 0);
+			n += ps.v2 ? 2 : 1;
+		}
+		assert(n == 3);
+		close(fd1);
+		close(fd2);
+	}
 
 	mbt_session_free(s);
 	mbt_tracker_server_free(ts);

@@ -30,6 +30,7 @@
 .Nm mbt_peer_has_extension ,
 .Nm mbt_peer_flags ,
 .Nm mbt_peer_encryption ,
+.Nm mbt_peer_infohash ,
 .Nm mbt_peer_mse_incomplete ,
 .Nm mbt_peer_metadata_size ,
 .Nm mbt_peer_reqq ,
@@ -97,6 +98,8 @@
 .Fn mbt_peer_flags "struct mbt_peer *p"
 .Ft unsigned
 .Fn mbt_peer_encryption "struct mbt_peer *p"
+.Ft "struct mbt_infohash *"
+.Fn mbt_peer_infohash "struct mbt_peer *p"
 .Ft int
 .Fn mbt_peer_mse_incomplete "struct mbt_peer *p"
 .Ft size_t
@@ -223,6 +226,10 @@ return 0 on success or a negative errno value on failure.
 .Fn mbt_peer_send_reject
 refuses a request, as BEP 6 says.
 It does nothing for a peer without the fast extension.
+.Pp
+.Fn mbt_peer_infohash
+returns the infohash of the handshake: the v1 hash, or the 20-byte v2
+swarm hash of a hybrid torrent.
 .Pp
 The BEP 52 hash messages carry a
 .Vt struct mbt_hash_req :

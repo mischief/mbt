@@ -3842,6 +3842,8 @@ mbt_torrent_peer_stats(struct mbt_torrent *t, int idx, struct mbt_peer_stats *ou
 			out->snubbed = tp->snubbed;
 			out->encryption = mbt_peer_encryption(tp->peer);
 			out->utp = strcmp(mbt_peer_transport_name(tp->peer), "utp") == 0;
+			out->v2 = t->v2_only || (t->swarm_v2 &&
+			          mbt_infohash_cmp(mbt_peer_infohash(tp->peer), t->swarm_v2) == 0);
 			out->outstanding = tp->outstanding;
 			out->hash_failures = tp->hash_failures;
 			out->score = tp->failures;
