@@ -12,8 +12,11 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/types.h>
+#include <sha1.h>
 #include <unistd.h>
 
+#include "mbt/be.h"
 #include "mbt/event.h"
 #include "mbt/http_curl.h"
 #include "mbt/infohash.h"
@@ -36,6 +39,29 @@
 #define STALL_SEC 4
 
 static char tmpdir[] = "/tmp/mbt_ws_XXXXXX";
+
+/*
+ * A multi-file torrent "m". A piece crosses the edge of "a b" and "dir/c",
+ * "empty" has no bytes, and padding puts "d" on a piece edge. The server
+ * has no padding file, so a request for one fails the web seed.
+ */
+#define M_PAD (2 * PIECE_LEN - 25000)
+#define M_LEN (25000 + M_PAD + 10000)
+#define M_PIECES 3
+static const struct mfile {
+	const char *path, *url;
+	size_t off, len;
+	int pad;
+} mfiles[] = {
+	{"a b", "/multi/m/a%20b", 0, 20000, 0},
+	{"dir/c", "/multi/m/dir/c", 20000, 5000, 0},
+	{"empty", NULL, 25000, 0, 0},
+	{".pad/7768", NULL, 25000, M_PAD, 1},
+	{"d", "/multi/m/d", 25000 + M_PAD, 10000, 0},
+};
+static uint8_t mstream[M_LEN];
+static unsigned char *menc;
+static size_t menc_len;
 static uint8_t data[TOTAL_LEN];
 static uint8_t burst[PIECE_LEN * BURST_PIECES];
 static unsigned char *enc, *small_enc;
@@ -99,6 +125,18 @@ serve_one(int fd)
 		sscanf(range, "Range: bytes=%llu-%llu", &first, &last);
 	if (strncmp(path, "/small", 6) == 0)
 		total = SMALL_LEN;
+	for (size_t i = 0; i < sizeof(mfiles) / sizeof(mfiles[0]); i++) {
+		if (!mfiles[i].url || strcmp(path, mfiles[i].url) != 0)
+			continue;
+		if (!range)
+			last = mfiles[i].len - 1;
+		snprintf(hdr, sizeof(hdr), "HTTP/1.1 206 Partial\r\nContent-Length: %llu\r\n"
+		         "Content-Range: bytes %llu-%llu/%zu\r\nConnection: close\r\n\r\n",
+		         last - first + 1, first, last, mfiles[i].len);
+		send_all(fd, hdr, strlen(hdr));
+		send_all(fd, mstream + mfiles[i].off + first, (size_t)(last - first + 1));
+		return;
+	}
 
 	if (strcmp(path, "/good/data%20bin") != 0 && strcmp(path, "/wrong") != 0 &&
 	    strcmp(path, "/short") != 0 && strcmp(path, "/stall") != 0 &&
@@ -202,6 +240,58 @@ encode_file(const char *name, size_t len, unsigned char **out, size_t *out_len)
 	encode_buf(name, data, len, out, out_len);
 }
 
+/* The torrent for mfiles, made with the bencode API for its padding file. */
+static void
+encode_multi(void)
+{
+	struct mbt_be_value *root, *info, *files, *file, *list, *c;
+	uint8_t hashes[M_PIECES * 20];
+
+	for (size_t i = 0; i < sizeof(mfiles) / sizeof(mfiles[0]); i++)
+		if (!mfiles[i].pad)
+			memcpy(mstream + mfiles[i].off, data + mfiles[i].off, mfiles[i].len);
+	for (int i = 0; i < M_PIECES; i++) {
+		size_t off = (size_t)i * PIECE_LEN;
+		size_t n = M_LEN - off < PIECE_LEN ? M_LEN - off : PIECE_LEN;
+		SHA1_CTX ctx;
+
+		SHA1Init(&ctx);
+		SHA1Update(&ctx, mstream + off, n);
+		SHA1Final(hashes + i * 20, &ctx);
+	}
+	assert(mbt_be_list_new(&files) == 0);
+	for (size_t i = 0; i < sizeof(mfiles) / sizeof(mfiles[0]); i++) {
+		char p[64], *tok, *save;
+
+		assert(mbt_be_dict_new(&file) == 0);
+		assert(mbt_be_list_new(&list) == 0);
+		snprintf(p, sizeof(p), "%s", mfiles[i].path);
+		for (tok = strtok_r(p, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
+			assert(mbt_be_string_new(&c, tok, strlen(tok)) == 0);
+			mbt_be_list_append(list, c);
+			mbt_be_unref(c);
+		}
+		if (mfiles[i].pad)
+			assert(mbt_be_dict_append_string(file, "attr", "p", 1) == 0);
+		assert(mbt_be_dict_append_number(file, "length", (int64_t)mfiles[i].len) == 0);
+		assert(mbt_be_dict_append(file, "path", list) == 0);
+		mbt_be_list_append(files, file);
+		mbt_be_unref(list);
+		mbt_be_unref(file);
+	}
+	assert(mbt_be_dict_new(&info) == 0);
+	assert(mbt_be_dict_append(info, "files", files) == 0);
+	assert(mbt_be_dict_append_string(info, "name", "m", 1) == 0);
+	assert(mbt_be_dict_append_number(info, "piece length", PIECE_LEN) == 0);
+	assert(mbt_be_dict_append_string(info, "pieces", hashes, sizeof(hashes)) == 0);
+	assert(mbt_be_dict_new(&root) == 0);
+	assert(mbt_be_dict_append(root, "info", info) == 0);
+	assert(mbt_be_value_encode(root, &menc, &menc_len) == 0);
+	mbt_be_unref(files);
+	mbt_be_unref(info);
+	mbt_be_unref(root);
+}
+
 static void
 url(char *buf, size_t n, const char *path)
 {
@@ -300,6 +390,37 @@ test_bad_then_good(const char *bad)
 	add_url(&r, "/good/");
 	assert(wait_complete(r.t, WAIT_STEPS));
 	assert(memcmp(mbt_storage_memory_data(r.m), data, TOTAL_LEN) == 0);
+	run_end(&r);
+}
+
+/* A multi-file torrent: one request per file, none for padding or empty files. */
+static void
+test_multi(const struct mbt_webseed_policy *policy)
+{
+	struct run r;
+
+	run_start(&r, menc, menc_len, policy);
+	add_url(&r, "/multi/");
+	assert(wait_complete(r.t, WAIT_STEPS));
+	assert(memcmp(mbt_storage_memory_data(r.m), mstream, M_LEN) == 0);
+	assert(mbt_torrent_webseed_bytes(r.t) == M_LEN - M_PAD);
+	assert(mbt_torrent_webseed_failures(r.t, 0) == 0);
+	run_end(&r);
+}
+
+/* A multi-file torrent needs a directory URL: one with a trailing slash. */
+static void
+test_multi_bad_url(void)
+{
+	struct run r;
+	const char *e;
+
+	run_start(&r, menc, menc_len, &now_policy);
+	add_url(&r, "/multi/m");
+	for (int i = 0; i < 100; i++)
+		mbt_ev_step(ev, 10);
+	assert(mbt_torrent_have_count(r.t) == 0);
+	assert((e = mbt_torrent_webseed_error(r.t, 0)) != NULL && strstr(e, "bad URL"));
 	run_end(&r);
 }
 
@@ -797,6 +918,7 @@ main(void)
 		data[i] = (uint8_t)(i * 31 + i / 251);
 	encode_file(NAME, TOTAL_LEN, &enc, &enc_len);
 	encode_file(SMALL_NAME, SMALL_LEN, &small_enc, &small_len);
+	encode_multi();
 	start_server();
 	assert(mbt_ev_new_default(&ev) == 0);
 
@@ -809,6 +931,9 @@ main(void)
 	test_bad_then_good("/full");
 	test_bad_then_good("/busy");
 	test_small_whole_file();
+	test_multi(&now_policy);
+	test_multi(&one_piece);
+	test_multi_bad_url();
 	test_cap();
 	test_fair();
 	test_policy_off();
@@ -824,6 +949,7 @@ main(void)
 	waitpid(server, NULL, 0);
 	free(enc);
 	free(small_enc);
+	free(menc);
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", tmpdir);
 	assert(system(cmd) == 0);
 	puts("webseed: ok");

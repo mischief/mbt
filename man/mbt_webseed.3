@@ -33,14 +33,17 @@
 .Ft void
 .Fn mbt_http_curl_set_low_speed "struct mbt_http_curl *c" "long bytes_per_sec" "long sec"
 .Sh DESCRIPTION
-A web seed is an HTTP or HTTPS server with the torrent's file.
-Only single-file torrents use web seeds.
+A web seed is an HTTP or HTTPS server with the torrent's files.
 The session reads
 .Dq url-list
 from a .torrent file.
 .Fn mbt_torrent_add_webseed
 adds one more URL.
 A URL that ends in a slash gets the torrent name.
+For a multi-file torrent the URL must end in a slash.
+Each file is then at the URL, the name, a slash, and the file's path.
+A run of pieces that crosses files becomes one request for each file.
+BEP 47 padding files are not fetched: their bytes are zeros.
 A torrent holds at most 16 URLs, and it does not save them.
 .Pp
 A web seed needs the

@@ -105,7 +105,7 @@ Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`
 
 MSE/PE stream encryption has no BEP. mbt implements it: see `mbt_mse(3)`.
 
-Web seeds (BEP 19) work for single-file torrents: see `mbt_webseed(3)`.
+Web seeds (BEP 19) work for single-file and multi-file torrents: see `mbt_webseed(3)`.
 `mbt_storage_fd_new` stores one torrent on an open descriptor, for a sandbox.
 
 ## Quick Start

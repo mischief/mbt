@@ -54,6 +54,9 @@ struct mbt_webseed {
 	uint32_t next;              /* next piece of the run */
 	uint32_t run_end;           /* first piece after the run */
 	int stopped;                /* the data callback ended the run */
+	uint64_t pos;               /* torrent offset of the current span */
+	uint64_t end;               /* torrent offset after the run */
+	uint64_t span_end;          /* torrent offset after the current request */
 	size_t received;
 	size_t plen;
 	uint8_t *buf;
@@ -93,23 +96,22 @@ now_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
-/* BEP 19: a URL that ends in a slash needs the torrent name. */
+/* Append name to base, percent-encoded. With keep_slash, '/' stays. */
 static char *
-webseed_url(const char *base, const char *name)
+url_join(const char *base, const char *sep, const char *name, int keep_slash)
 {
 	static const char hex[] = "0123456789ABCDEF";
-	size_t blen = strlen(base);
-	size_t len = blen + strlen(name) * 3 + 1;
+	size_t blen = strlen(base), slen = strlen(sep);
+	size_t len = blen + slen + strlen(name) * 3 + 1;
 	char *url, *p;
 
-	if (blen == 0 || base[blen - 1] != '/')
-		return strdup(base);
 	if (len > URL_MAX || (url = malloc(len)) == NULL)
 		return NULL;
 	memcpy(url, base, blen);
-	p = url + blen;
+	memcpy(url + blen, sep, slen);
+	p = url + blen + slen;
 	for (const unsigned char *s = (const unsigned char *)name; *s; s++) {
-		if (isalnum(*s) || strchr("-._~", *s)) {
+		if (isalnum(*s) || strchr("-._~", *s) || (keep_slash && *s == '/')) {
 			*p++ = (char)*s;
 		} else {
 			*p++ = '%';
@@ -119,6 +121,20 @@ webseed_url(const char *base, const char *name)
 	}
 	*p = '\0';
 	return url;
+}
+
+/*
+ * BEP 19: a URL that ends in a slash needs the torrent name. For a multi-file
+ * torrent the URL is a directory, so it must end in a slash.
+ */
+static char *
+webseed_url(const char *base, const char *name, int multi)
+{
+	size_t blen = strlen(base);
+
+	if (blen == 0 || base[blen - 1] != '/')
+		return multi ? NULL : strdup(base);
+	return url_join(base, "", name, 0);
 }
 
 static void
@@ -210,10 +226,10 @@ webseed_queue_piece(struct mbt_webseed *w)
 	return 0;
 }
 
+/* Put run bytes into pieces. net is 0 for padding, which is not fetched. */
 static int
-webseed_data(const void *data, size_t len, void *arg)
+webseed_feed(struct mbt_webseed *w, const void *data, size_t len, int net)
 {
-	struct mbt_webseed *w = arg;
 	const uint8_t *p = data;
 
 	while (len > 0) {
@@ -228,8 +244,10 @@ webseed_data(const void *data, size_t len, void *arg)
 			n = len;
 		memcpy(w->buf + w->received, p, n);
 		w->received += n;
-		w->set->bytes += n;
-		torrent_webseed_consume(w->t, n);
+		if (net) {
+			w->set->bytes += n;
+			torrent_webseed_consume(w->t, n);
+		}
 		p += n;
 		len -= n;
 		if (w->received == w->plen && webseed_queue_piece(w) < 0) {
@@ -240,12 +258,106 @@ webseed_data(const void *data, size_t len, void *arg)
 	return 0;
 }
 
+static int
+webseed_data(const void *data, size_t len, void *arg)
+{
+	return webseed_feed(arg, data, len, 1);
+}
+
+/* The file that holds torrent offset pos. Files with no bytes hold nothing. */
+static const struct mbt_file *
+file_at(struct mbt_torrent *t, uint64_t pos)
+{
+	int lo = 0, hi = mbt_torrent_file_count(t);
+
+	while (hi - lo > 1) {
+		int mid = lo + (hi - lo) / 2;
+
+		if (mbt_torrent_file(t, mid)->offset <= pos)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	while (lo < mbt_torrent_file_count(t) - 1 && mbt_torrent_file(t, lo)->length == 0)
+		lo++;
+	return mbt_torrent_file(t, lo);
+}
+
+static void webseed_done(int status, unsigned retry_after, const char *reason, void *arg);
+
+/*
+ * Send the request for the next span of the run: the part of it in one file.
+ * Padding becomes zeros here. Returns 1 if a request is out, 0 if the run is
+ * over, or a negative errno.
+ */
+static int
+webseed_span(struct mbt_webseed *w)
+{
+	static const uint8_t zeros[16384];
+	struct mbt_torrent *t = w->t;
+	mbt_http_range_fn fn;
+	mbt_http_range_cancel_fn cancel;
+	void *arg;
+
+	if (!session_webseed_hook(torrent_session(t), &fn, &cancel, &arg))
+		return -ENOTSUP;
+	while (w->pos < w->end) {
+		const struct mbt_file *f = file_at(t, w->pos);
+		uint64_t stop = f->offset + f->length < w->end ? f->offset + f->length : w->end;
+		char *url = NULL;
+		int rv;
+
+		if (f->pad) {
+			while (w->pos < stop) {
+				size_t n = stop - w->pos < sizeof(zeros) ? stop - w->pos : sizeof(zeros);
+
+				if (webseed_feed(w, zeros, n, 0))
+					return 0;
+				w->pos += n;
+			}
+			continue;
+		}
+		if (mbt_torrent_file_count(t) > 1 &&
+		    (url = url_join(w->url, "/", f->path, 1)) == NULL)
+			return -ENOMEM;
+
+		struct mbt_http_range_request req = {
+			.url = url ? url : w->url,
+			.offset = w->pos - f->offset,
+			.length = stop - w->pos,
+			.total = f->length,
+		};
+
+		w->span_end = stop;
+		rv = fn(&req, webseed_data, webseed_done, w, arg, &w->req);
+		free(url);
+		if (rv < 0) {
+			w->req = NULL;
+			return rv;
+		}
+		return 1;
+	}
+	return 0;
+}
+
 static void
 webseed_done(int status, unsigned retry_after, const char *reason, void *arg)
 {
 	struct mbt_webseed *w = arg;
+	int rv;
 
 	w->req = NULL;
+	/* The run goes on in the next file, on the same request slot. */
+	if (status == HTTP_PARTIAL && !w->stopped) {
+		w->pos = w->span_end;
+		if ((rv = webseed_span(w)) > 0)
+			return;
+		if (rv < 0) {
+			status = rv;
+			reason = NULL;
+			retry_after = 0;
+		}
+	}
 	session_webseed_release(torrent_session(w->t));
 	webseed_release(w);
 	if (status == HTTP_PARTIAL || w->stopped) {
@@ -299,7 +411,8 @@ webseed_start(struct mbt_webseed *w)
 		return;
 	if (!session_webseed_hook(s, &fn, &cancel, &arg) || torrent_webseed_throttled(t))
 		return;
-	if (!w->url && (w->url = webseed_url(w->base, mbt_torrent_name(t))) == NULL) {
+	if (!w->url && (w->url = webseed_url(w->base, mbt_torrent_name(t),
+	    mbt_torrent_file_count(t) > 1)) == NULL) {
 		webseed_drop(w, "bad URL");
 		return;
 	}
@@ -318,16 +431,16 @@ webseed_start(struct mbt_webseed *w)
 		return;
 	}
 
-	struct mbt_http_range_request req = {
-		.url = w->url,
-		.offset = (uint64_t)first * mbt_torrent_piece_length(t),
-		.length = length,
-		.total = torrent_total_length(t),
-	};
-
-	rv = fn(&req, webseed_data, webseed_done, w, arg, &w->req);
-	if (rv < 0) {
-		w->req = NULL;
+	w->pos = (uint64_t)first * mbt_torrent_piece_length(t);
+	w->end = w->pos + length;
+	rv = webseed_span(w);
+	if (rv == 0) {
+		/* The run was all padding. */
+		session_webseed_release(s);
+		webseed_release(w);
+		w->stopped = 0;
+		set_schedule_flush(w->set);
+	} else if (rv < 0) {
 		session_webseed_release(s);
 		webseed_release(w);
 		webseed_fail(w, rv, NULL);

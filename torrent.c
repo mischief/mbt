@@ -1461,7 +1461,7 @@ int
 torrent_webseed_wanted(struct mbt_torrent *t)
 {
 	return t->piece_count > 0 && !t->verifying && !t->error && !t->no_download &&
-	       t->storage_h && t->file_count == 1 && t->have_count < t->piece_count;
+	       t->storage_h && t->have_count < t->piece_count;
 }
 
 int
