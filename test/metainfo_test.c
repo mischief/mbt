@@ -186,6 +186,35 @@ test_parse_real_torrent(void)
 	mbt_metainfo_free(mi);
 }
 
+/* BEP 47: a file with 'p' in attr is padding, and encode keeps the attr. */
+static void
+test_pad(void)
+{
+	static const char tor[] =
+	    "d4:infod5:filesld6:lengthi3e4:pathl1:aeed4:attr1:p6:lengthi13e"
+	    "4:pathl4:.pad2:13eed6:lengthi2e4:pathl1:beee4:name1:t"
+	    "12:piece lengthi16e6:pieces40:"
+	    "0123456789abcdef01230123456789abcdef0123ee";
+	struct mbt_metainfo *mi, *mi2;
+	unsigned char *buf;
+	size_t len;
+
+	assert(mbt_metainfo_parse(&mi, tor, sizeof(tor) - 1) == 0);
+	assert(mbt_metainfo_file_count(mi) == 3);
+	assert(!mbt_metainfo_file_pad(mi, 0));
+	assert(mbt_metainfo_file_pad(mi, 1));
+	assert(!mbt_metainfo_file_pad(mi, 2));
+	assert(!mbt_metainfo_file_pad(mi, 3));
+	assert(mbt_metainfo_total_length(mi) == 18);
+	assert(mbt_metainfo_encode(mi, &buf, &len) == 0);
+	assert(memmem(buf, len, "d4:attr1:p6:lengthi13e", 22) != NULL);
+	assert(mbt_metainfo_parse(&mi2, buf, len) == 0);
+	assert(mbt_metainfo_file_pad(mi2, 1));
+	free(buf);
+	mbt_metainfo_free(mi2);
+	mbt_metainfo_free(mi);
+}
+
 int main(void)
 {
 	test_create_single_file();
@@ -194,6 +223,7 @@ int main(void)
 	test_private();
 	test_auto_piece_length();
 	test_parse_real_torrent();
+	test_pad();
 	fprintf(stderr, "metainfo_test: PASS\n");
 	return 0;
 }

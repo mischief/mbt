@@ -1876,10 +1876,12 @@ l_files(lua_State *L)
 	for (i = 0; i < n; i++) {
 		const struct mbt_file *f = mbt_torrent_file(t, i);
 
-		lua_createtable(L, 0, 3);
+		lua_createtable(L, 0, 4);
 		SET_STR("path", f->path);
 		SET_INT("offset", f->offset);
 		SET_INT("length", f->length);
+		lua_pushboolean(L, f->pad);
+		lua_setfield(L, -2, "pad");
 		lua_rawseti(L, -2, i + 1);
 	}
 	return 1;
@@ -3308,9 +3310,11 @@ l_metainfo(lua_State *L)
 	n = mbt_metainfo_file_count(mi);
 	lua_createtable(L, n, 0);
 	for (i = 0; i < n; i++) {
-		lua_createtable(L, 0, 2);
+		lua_createtable(L, 0, 3);
 		SET_STR("path", mbt_metainfo_file_path(mi, i));
 		SET_INT("length", mbt_metainfo_file_length(mi, i));
+		lua_pushboolean(L, mbt_metainfo_file_pad(mi, i));
+		lua_setfield(L, -2, "pad");
 		lua_rawseti(L, -2, i + 1);
 	}
 	lua_setfield(L, -2, "files");

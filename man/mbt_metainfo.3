@@ -23,6 +23,7 @@
 .Nm mbt_metainfo_file_count ,
 .Nm mbt_metainfo_file_path ,
 .Nm mbt_metainfo_file_length ,
+.Nm mbt_metainfo_file_pad ,
 .Nm mbt_metainfo_tracker_count ,
 .Nm mbt_metainfo_tracker ,
 .Nm mbt_metainfo_is_private ,
@@ -75,6 +76,8 @@
 .Fn mbt_metainfo_file_path "struct mbt_metainfo *mi" "int idx"
 .Ft uint64_t
 .Fn mbt_metainfo_file_length "struct mbt_metainfo *mi" "int idx"
+.Ft int
+.Fn mbt_metainfo_file_pad "struct mbt_metainfo *mi" "int idx"
 .Ft int
 .Fn mbt_metainfo_tracker_count "struct mbt_metainfo *mi"
 .Ft const char *
@@ -131,6 +134,15 @@ is freed or rebuilt.
 Accessors taking an
 .Fa idx
 are 0-based over the respective item list.
+.Pp
+.Fn mbt_metainfo_file_pad
+returns nonzero for a BEP 47 padding file, a file with
+.Sq p
+in its
+.Dq attr .
+A padding file holds only zeros.
+Its length is part of
+.Fn mbt_metainfo_total_length .
 .Pp
 .Fn mbt_metainfo_raw_info
 returns the encoded info dict bytes, used for infohash computation

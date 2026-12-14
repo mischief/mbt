@@ -151,6 +151,7 @@ struct mbt_torrent {
 	/* File table */
 	struct mbt_file *files;
 	int file_count;
+	int has_pad;            /* a BEP 47 pad file exists */
 
 	/* Have bitmap */
 	struct mbt_bitmap *have;
@@ -311,6 +312,41 @@ piece_length_for(struct mbt_torrent *t, uint32_t piece)
 		return rem ? (size_t)rem : (size_t)t->piece_length;
 	}
 	return (size_t)t->piece_length;
+}
+
+/*
+ * Bytes of a piece to get from peers. A BEP 47 pad run at the end of the
+ * piece reads as zeros, so the blocks that hold only pad are not requested.
+ */
+static size_t
+piece_fetch_len(struct mbt_torrent *t, uint32_t piece)
+{
+	size_t plen = piece_length_for(t, piece);
+	uint64_t start = (uint64_t)piece * t->piece_length, cut = start + plen;
+	int lo = 0, hi = t->file_count;
+
+	if (!t->has_pad)
+		return plen;
+	/* Find the last file that starts before the end of the piece. */
+	while (hi - lo > 1) {
+		int mid = lo + (hi - lo) / 2;
+
+		if (t->files[mid].offset < cut)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	for (int i = lo; i >= 0 && cut > start; i--) {
+		if (t->files[i].length == 0)
+			continue;
+		if (!t->files[i].pad)
+			break;
+		cut = t->files[i].offset;
+	}
+	if (cut <= start)
+		return plen;
+	cut = start + (cut - start + BLOCK_SIZE - 1) / BLOCK_SIZE * BLOCK_SIZE;
+	return cut - start < plen ? (size_t)(cut - start) : plen;
 }
 
 static struct piece_info *
@@ -714,7 +750,7 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 							if (off + clen > plen) clen = plen - off;
 							mbt_peer_send_cancel(tp->peer, spi->piece, off, clen);
 						}
-						if (spi->requested >= piece_length_for(t, spi->piece) &&
+						if (spi->requested >= piece_fetch_len(t, spi->piece) &&
 						    !mbt_torrent_has_piece(t, spi->piece))
 							bucket_reinsert(t, spi->piece);
 						spi->requested = spi->received;
@@ -1307,7 +1343,7 @@ on_piece(struct mbt_peer *p, uint32_t piece, uint32_t offset,
 		tp->reqq_window++;
 
 	/* Piece complete? */
-	if (pi->received >= plen) {
+	if (pi->received >= piece_fetch_len(t, piece)) {
 		uint8_t digest[20];
 		int store = piece_store(t, piece, pi->data, plen, digest);
 
@@ -2245,7 +2281,7 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 		int idx = -1;
 		struct piece_info *api;
 		SLIST_FOREACH(api, &tp->active_pieces, owner_entry) {
-			if (api->requested < piece_length_for(t, api->piece)) {
+			if (api->requested < piece_fetch_len(t, api->piece)) {
 				idx = (int)api->piece;
 				break;
 			}
@@ -2289,7 +2325,7 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 			continue;
 
 		struct piece_info *pi = piece_info_find(t, (uint32_t)idx);
-		size_t pi_len = piece_length_for(t, (uint32_t)idx);
+		size_t pi_len = piece_fetch_len(t, (uint32_t)idx);
 
 		/* Already fully requested — skip */
 		if (pi && pi->requested >= pi_len)
@@ -2318,7 +2354,7 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 			tp->outstanding++;
 		}
 		pi->requested = off;
-		if (pi->requested >= piece_length_for(t, pi->piece))
+		if (pi->requested >= pi_len)
 			bucket_piece_complete(t, pi->piece);
 		if (blocked) break;
 	}
@@ -2534,6 +2570,7 @@ metadata_files_free(struct mbt_torrent *t)
 	free(t->files);
 	t->files = NULL;
 	t->file_count = 0;
+	t->has_pad = 0;
 	t->total_length = 0;
 }
 
@@ -2708,8 +2745,10 @@ metadata_parse(struct mbt_torrent *t, const void *info, size_t len)
 
 			struct mbt_be_value *attr = mbt_be_find(f, "attr");
 			if (attr && attr->type == BE_STRING &&
-			    memchr(attr->string.buf, 'p', attr->string.len))
+			    memchr(attr->string.buf, 'p', attr->string.len)) {
 				t->files[idx].pad = 1;
+				t->has_pad = 1;
+			}
 
 			t->files[idx].offset = offset;
 			t->files[idx].length = (uint64_t)flen->integer;
@@ -3318,7 +3357,7 @@ mbt_torrent_piece_fully_requested(struct mbt_torrent *t, uint32_t piece)
 	if (piece >= t->piece_count) return 0;
 	struct piece_info *pi = piece_info_find(t, piece);
 	if (!pi) return 0;
-	return pi->requested >= piece_length_for(t, piece);
+	return pi->requested >= piece_fetch_len(t, piece);
 }
 
 int

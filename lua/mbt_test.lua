@@ -81,6 +81,12 @@ assert(mi.trackers[1] == "udp://example.org:80")
 assert(mi.files[1].length == #payload)
 assert(#mi.infohash == 40)
 assert(mbt.metainfo("garbage") == nil)
+assert(mi.files[1].pad == false)
+-- BEP 47: a file with "p" in attr is padding
+local padded = assert(mbt.metainfo("d4:infod5:filesld6:lengthi3e4:pathl1:aeed" ..
+    "4:attr1:p6:lengthi13e4:pathl4:.pad2:13eed6:lengthi2e4:pathl1:beee" ..
+    "4:name1:t12:piece lengthi16e6:pieces40:" .. ("x"):rep(40) .. "ee"))
+assert(not padded.files[1].pad and padded.files[2].pad and not padded.files[3].pad)
 
 local torrent = assert(mbt.create(seed_path, {piece_length = 16384}))
 local torrent_path = tmp .. "/data.torrent"
@@ -255,6 +261,7 @@ mbt.run(function()
 	assert(t:infohash() == mi.infohash)
 	assert(#t:trackers() == 0)
 	assert(t:files()[1].length == #payload)
+	assert(t:files()[1].pad == false)
 	assert(leech:add_torrent_file(torrent_path) == t)
 	assert(t:add_peer("127.0.0.1", port))
 	assert(t:wait())

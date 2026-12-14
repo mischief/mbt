@@ -39,10 +39,22 @@ cmd_show(const char *path)
 	printf("Size:       %lu bytes\n", (unsigned long)mbt_metainfo_total_length(mi));
 
 	if (mbt_metainfo_file_count(mi) > 1) {
-		printf("Files:      %d\n", mbt_metainfo_file_count(mi));
+		int npad = 0;
+		uint64_t padlen = 0;
+
+		for (int i = 0; i < mbt_metainfo_file_count(mi); i++) {
+			if (mbt_metainfo_file_pad(mi, i)) {
+				npad++;
+				padlen += mbt_metainfo_file_length(mi, i);
+			}
+		}
+		if (npad > 0)
+			printf("Padding:    %lu bytes in %d files\n", (unsigned long)padlen, npad);
+		printf("Files:      %d\n", mbt_metainfo_file_count(mi) - npad);
 		for (int i = 0; i < mbt_metainfo_file_count(mi); i++)
-			printf("  %s (%lu)\n", mbt_metainfo_file_path(mi, i),
-			       (unsigned long)mbt_metainfo_file_length(mi, i));
+			if (!mbt_metainfo_file_pad(mi, i))
+				printf("  %s (%lu)\n", mbt_metainfo_file_path(mi, i),
+				       (unsigned long)mbt_metainfo_file_length(mi, i));
 	}
 
 	for (int i = 0; i < mbt_metainfo_tracker_count(mi); i++)

@@ -33,6 +33,7 @@
 struct mbt_metainfo_file {
 	char *path;
 	uint64_t length;
+	int pad;   /* BEP 47 padding file */
 };
 
 struct mbt_metainfo {
@@ -231,6 +232,10 @@ mbt_metainfo_parse(struct mbt_metainfo **out, const void *data, size_t len)
 				mi->files[idx].length = (uint64_t)fl->integer;
 				mi->total_length += mi->files[idx].length;
 				mi->files[idx].path = join_path(fp);
+				struct mbt_be_value *fa = mbt_be_find(f, "attr");
+				if (fa && fa->type == BE_STRING &&
+				    memchr(fa->string.buf, 'p', fa->string.len))
+					mi->files[idx].pad = 1;
 				if (!mi->files[idx].path) {
 					mbt_be_unref(be);
 					mbt_metainfo_free(mi);
@@ -485,6 +490,7 @@ uint64_t mbt_metainfo_total_length(struct mbt_metainfo *mi) { return mi->total_l
 int mbt_metainfo_file_count(struct mbt_metainfo *mi) { return mi->file_count; }
 const char *mbt_metainfo_file_path(struct mbt_metainfo *mi, int idx) { return (idx < mi->file_count) ? mi->files[idx].path : NULL; }
 uint64_t mbt_metainfo_file_length(struct mbt_metainfo *mi, int idx) { return (idx < mi->file_count) ? mi->files[idx].length : 0; }
+int mbt_metainfo_file_pad(struct mbt_metainfo *mi, int idx) { return idx >= 0 && idx < mi->file_count && mi->files[idx].pad; }
 int mbt_metainfo_tracker_count(struct mbt_metainfo *mi) { return mi->tracker_count; }
 const char *mbt_metainfo_tracker(struct mbt_metainfo *mi, int idx) { return (idx < mi->tracker_count) ? mi->trackers[idx] : NULL; }
 int mbt_metainfo_is_private(struct mbt_metainfo *mi) { return mi->is_private; }
@@ -547,6 +553,8 @@ mbt_metainfo_encode(struct mbt_metainfo *mi, unsigned char **out, size_t *len)
 		for (int i = 0; i < mi->file_count; i++) {
 			_cleanup_be_ struct mbt_be_value *fd = NULL, *plist = NULL;
 			if (mbt_be_dict_new(&fd) < 0) return -ENOMEM;
+			if (mi->files[i].pad &&
+			    mbt_be_dict_append_string(fd, "attr", "p", 1) < 0) return -ENOMEM;
 			if (mbt_be_dict_append_number(fd, "length", mi->files[i].length) < 0) return -ENOMEM;
 			if (mbt_be_list_new(&plist) < 0) return -ENOMEM;
 			char *p = strdup(mi->files[i].path);

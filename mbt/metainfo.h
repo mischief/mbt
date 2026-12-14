@@ -48,6 +48,8 @@ MBT_API uint64_t mbt_metainfo_total_length(struct mbt_metainfo *mi);
 MBT_API int mbt_metainfo_file_count(struct mbt_metainfo *mi);
 MBT_API const char *mbt_metainfo_file_path(struct mbt_metainfo *mi, int idx);
 MBT_API uint64_t mbt_metainfo_file_length(struct mbt_metainfo *mi, int idx);
+/* Nonzero for a BEP 47 padding file. */
+MBT_API int mbt_metainfo_file_pad(struct mbt_metainfo *mi, int idx);
 MBT_API int mbt_metainfo_tracker_count(struct mbt_metainfo *mi);
 MBT_API const char *mbt_metainfo_tracker(struct mbt_metainfo *mi, int idx);
 MBT_API int mbt_metainfo_webseed_count(struct mbt_metainfo *mi);

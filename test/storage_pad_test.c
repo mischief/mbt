@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: ISC
-/* BEP 47: padding files transfer as zeros and never reach the disk. */
+/*
+ * BEP 47: padding files never reach the disk, and blocks that hold only
+ * padding are not requested from peers.
+ */
 #include <assert.h>
 #include <sys/types.h>
 #include <sha1.h>
@@ -17,12 +20,16 @@
 #include "mbt/torrent.h"
 #include "test_util.h"
 
-#define PIECE_LEN 16384
+#define PIECE_LEN 65536
 #define A_LEN 20000
-#define PAD_LEN (PIECE_LEN * 2 - A_LEN)
+#define PAD1_LEN 25536
+#define PAD2_LEN 20000
+#define PAD_LEN (PAD1_LEN + PAD2_LEN)
 #define B_LEN 10000
 #define TOTAL_LEN (A_LEN + PAD_LEN + B_LEN)
-#define NUM_PIECES 3
+#define NUM_PIECES 2
+/* Piece 0 has two blocks of a.bin; its last two blocks are only padding. */
+#define FETCH_LEN (2 * 16384 + B_LEN)
 #define WAIT_SEC 20
 
 static uint8_t stream[TOTAL_LEN];
@@ -73,7 +80,8 @@ make_torrent(unsigned char **enc, size_t *enc_len)
 	assert(mbt_be_dict_append_string(info, "pieces", hashes, sizeof(hashes)) == 0);
 	assert(mbt_be_list_new(&files) == 0);
 	add_file(files, NULL, "a.bin", A_LEN, 0);
-	add_file(files, ".pad", "12768", PAD_LEN, 1);
+	add_file(files, ".pad", "1-25536", PAD1_LEN, 1);
+	add_file(files, ".pad", "2-20000", PAD2_LEN, 1);
 	add_file(files, NULL, "b.bin", B_LEN, 0);
 	assert(mbt_be_dict_append(info, "files", files) == 0);
 	mbt_be_unref(files);
@@ -160,8 +168,8 @@ main(void)
 	assert(st);
 	test_wait_verified(ev, st);
 	assert(mbt_torrent_complete(st));
-	assert(mbt_torrent_file_count(st) == 3);
-	assert(mbt_torrent_file(st, 1)->pad);
+	assert(mbt_torrent_file_count(st) == 4);
+	assert(mbt_torrent_file(st, 1)->pad && mbt_torrent_file(st, 2)->pad);
 
 	assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, NULL) == 0);
 	struct mbt_torrent *lt = mbt_session_torrent_first(leech);
@@ -176,6 +184,9 @@ main(void)
 		test_ev_step(ev, 10);
 	}
 
+	fprintf(stderr, "downloaded %llu, want %d\n",
+	        (unsigned long long)mbt_torrent_bytes_downloaded(lt), FETCH_LEN);
+	assert(mbt_torrent_bytes_downloaded(lt) == FETCH_LEN);
 	check_leech("a.bin", stream, A_LEN);
 	check_leech("b.bin", stream + A_LEN + PAD_LEN, B_LEN);
 	snprintf(p, sizeof(p), "%s/leech/tor/.pad", tmpdir);
