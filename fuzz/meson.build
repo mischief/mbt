@@ -7,3 +7,6 @@ executable('fuzz_dht', 'fuzz_dht.c', objects: libmbt.extract_all_objects(recursi
 executable('fuzz_mse', 'fuzz_mse.c', link_with: [libmbt], include_directories: mbt_inc)
 executable('fuzz_magnet', 'fuzz_magnet.c', link_with: [libmbt], include_directories: mbt_inc)
 executable('fuzz_torrent', 'fuzz_torrent.c', link_with: [libmbt], include_directories: mbt_inc)
+# Links the objects: the piece layer calls are not in the shared library.
+executable('fuzz_peer', 'fuzz_peer.c', objects: libmbt.extract_all_objects(recursive: false),
+           dependencies: deps, include_directories: [mbt_inc, include_directories('..')])

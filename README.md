@@ -61,7 +61,7 @@ afl-fuzz -i fuzz/corpus -o fuzz/out_bencode -- ./build-fuzz/fuzz_bencode
 
 `./fuzz.sh [name]` runs one target with ASan and UBSan.
 Targets: `fuzz_bencode`, `fuzz_metainfo`, `fuzz_torrent`, `fuzz_lsd`, `fuzz_dht`,
-`fuzz_magnet`, `fuzz_mse`.
+`fuzz_magnet`, `fuzz_mse`, `fuzz_peer`.
 
 ## Tools
 

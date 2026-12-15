@@ -28,8 +28,6 @@ int main(void)
 	struct mbt_infohash *ih = NULL;
 	struct mbt_ev *ev = NULL;
 
-	if (mbt_ev_new_default(&ev) < 0)
-		return 1;
 	if (mbt_infohash_new(&ih, MBT_INFOHASH_SHA1,
 	    "ABABABABABABABABABABABABABABABABABABABAB") < 0)
 		return 1;
@@ -37,6 +35,9 @@ int main(void)
 #ifdef __AFL_HAVE_MANUAL_CONTROL
 	__AFL_INIT();
 #endif
+	/* After the fork: sd-event does not work in a child of its creator. */
+	if (mbt_ev_new_default(&ev) < 0)
+		return 1;
 	unsigned char *buf = __AFL_FUZZ_TESTCASE_BUF;
 
 	while (__AFL_LOOP(10000)) {
