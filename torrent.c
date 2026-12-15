@@ -1286,11 +1286,11 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 					struct piece_info *spi, *snpi;
 					SLIST_FOREACH_SAFE(spi, &tp->active_pieces, owner_entry, snpi) {
 						size_t plen = piece_length_for(t, spi->piece);
-						size_t clen = BLOCK_SIZE;
-						for (size_t off = spi->received; off < spi->requested; off += clen) {
-							if (off + clen > plen) clen = plen - off;
-							mbt_peer_send_cancel(tp->peer, spi->piece, off, clen);
-						}
+						size_t end = MIN(spi->requested, plen);
+
+						for (size_t off = spi->received; off < end; off += BLOCK_SIZE)
+							mbt_peer_send_cancel(tp->peer, spi->piece, off,
+							                     MIN(BLOCK_SIZE, end - off));
 						if (spi->requested >= piece_fetch_len(t, spi->piece) &&
 						    !mbt_torrent_has_piece(t, spi->piece))
 							bucket_reinsert(t, spi->piece);
@@ -2932,7 +2932,7 @@ torrent_drive_peer(struct mbt_torrent *t, struct torrent_peer *tp)
 			mbt_peer_send_request(tp->peer, idx, off, req_len);
 			tp->outstanding++;
 		}
-		pi->requested = off;
+		pi->requested = MIN(off, pi_len);   /* the last block can be short */
 		if (pi->requested >= pi_len)
 			bucket_piece_complete(t, pi->piece);
 		if (blocked) break;

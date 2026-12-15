@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +30,9 @@
 #define BT_UNCHOKE    1
 #define BT_INTERESTED 2
 #define BT_REQUEST    6
+#define BT_BITFIELD   5
 #define BT_PIECE      7
+#define BT_CANCEL     8
 #define BT_REJECT     16
 
 #define DATA_LEN      40000   /* one piece of 262144 */
@@ -135,10 +138,13 @@ make_info(char *buf, size_t cap)
 	return (size_t)n + 21;
 }
 
-/* A torrent and one peer. With seed, the torrent has the data; without it,
- * it has no metadata, as from a magnet. */
+enum rig_kind { MAGNET, SEED, LEECH };
+
+/* A torrent and one peer. A magnet torrent has no metadata. A seed has all
+ * the data. A leech has the metadata, no data, and 1 s request and snub
+ * timeouts. */
 static void
-rig_open(struct rig *r, int seed)
+rig_open(struct rig *r, enum rig_kind kind)
 {
 	char info[256];
 	static const uint8_t our_id[21] = "-MB0000-ourpeeridxxx";
@@ -154,16 +160,19 @@ rig_open(struct rig *r, int seed)
 	struct mbt_torrent_config cfg = { .ev = r->ev, .ih = r->ih, .peer_id = our_id,
 		.timers = { .maintain_interval = 5, .choke_interval = 10, .pex_interval = 60,
 			    .request_timeout = 15, .keepalive_interval = 120, .snub_timeout = 60 } };
-	if (seed) {
+	if (kind != MAGNET) {
 		CHECK((r->mem = mbt_storage_memory_new()) != NULL, "storage");
 		cfg.storage = mbt_storage_memory_storage(r->mem);
-		cfg.seed = 1;
+		cfg.seed = kind == SEED;
 	}
+	if (kind == LEECH)
+		cfg.timers.request_timeout = cfg.timers.snub_timeout = 1;
 	CHECK(mbt_torrent_new(&r->t, &cfg) == 0, "torrent_new");
-	if (seed) {
+	if (kind != MAGNET) {
 		size_t len = make_info(info, sizeof(info));
 
-		CHECK(mbt_storage_memory_put_file(r->mem, 0, data, sizeof(data)) == 0, "put");
+		if (kind == SEED)
+			CHECK(mbt_storage_memory_put_file(r->mem, 0, data, sizeof(data)) == 0, "put");
 		CHECK(mbt_torrent_set_metadata(r->t, info, len) == 0, "metadata");
 	}
 	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
@@ -192,7 +201,7 @@ test_request_before_metadata(void)
 	struct rig r;
 
 	printf("test_request_before_metadata\n"); fflush(stdout);
-	rig_open(&r, 0);
+	rig_open(&r, MAGNET);
 	CHECK(count_msgs(&r, BT_UNCHOKE) == 1, "peer not unchoked: the test needs it");
 	send_msg(r.fd, BT_INTERESTED, NULL, 0);
 	send_request(r.fd, 0, 0, 16384);
@@ -243,7 +252,7 @@ test_request_bounds(void)
 	struct rig r;
 
 	printf("test_request_bounds\n"); fflush(stdout);
-	rig_open(&r, 1);
+	rig_open(&r, SEED);
 	send_msg(r.fd, BT_INTERESTED, NULL, 0);
 	pump(&r, 3);
 	CHECK(count_msgs(&r, BT_UNCHOKE) >= 1, "peer not unchoked: the test needs it");
@@ -261,12 +270,46 @@ test_request_bounds(void)
 	rig_close(&r);
 }
 
+static void
+on_alarm(int sig)
+{
+	(void)sig;
+	(void)!write(2, "FAIL: the torrent hangs\n", 24);
+	_exit(1);
+}
+
+/* A peer that has the piece, unchokes us, takes our requests, and then
+ * sends nothing. The piece is 40000 bytes, so its last block is short.
+ * After the snub timeout the torrent cancels each request once. */
+static void
+test_snub_short_piece(void)
+{
+	uint8_t bf = 0x80;
+	struct rig r;
+	time_t end;
+
+	printf("test_snub_short_piece\n"); fflush(stdout);
+	rig_open(&r, LEECH);
+	send_msg(r.fd, BT_BITFIELD, &bf, 1);
+	send_msg(r.fd, BT_UNCHOKE, NULL, 0);
+	pump(&r, 5);
+	CHECK(count_msgs(&r, BT_REQUEST) == 3, "requests: %d", count_msgs(&r, BT_REQUEST));
+	signal(SIGALRM, on_alarm);
+	alarm(10);
+	for (end = time(NULL) + 4; time(NULL) < end && count_msgs(&r, BT_CANCEL) < 3; )
+		pump(&r, 1);
+	alarm(0);
+	CHECK(count_msgs(&r, BT_CANCEL) == 3, "cancels: %d", count_msgs(&r, BT_CANCEL));
+	rig_close(&r);
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
 } tests[] = {
 	{ "request_before_metadata", test_request_before_metadata },
 	{ "request_bounds", test_request_bounds },
+	{ "snub_short_piece", test_snub_short_piece },
 };
 
 /* With no argument run every case; with a name, only that one. */
