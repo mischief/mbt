@@ -2384,8 +2384,8 @@ on_request(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length,
 	mbt_log_debug(MBT_LOG_TORRENT, "%s:%hu: on_request piece=%u off=%u len=%u",
 	              mbt_peer_addr(p), mbt_peer_conn_port(p), piece, offset, length);
 
-	/* BEP 3: a choked peer gets nothing. */
-	if (t->no_upload || t->error || !tp || tp->am_choking) {
+	/* BEP 3: a choked peer gets nothing. Before the metadata, no peer does. */
+	if (t->no_upload || t->error || !tp || tp->am_choking || !t->have) {
 		mbt_peer_send_reject(p, piece, offset, length);
 		return;
 	}

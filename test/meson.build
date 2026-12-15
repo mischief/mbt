@@ -308,3 +308,7 @@ dht_items_test = executable('dht_items_test', 'dht_items_test.c', link_with: [li
 test('dht_items', dht_items_test, timeout: 60)
 version_test = executable('version_test', 'version_test.c', link_with: [libmbt], include_directories: mbt_inc)
 test('version', version_test)
+
+# A real torrent with a raw peer on a socketpair (see torrent_wire_test.c).
+torrent_wire_test = executable('torrent_wire_test', 'torrent_wire_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('torrent_wire', torrent_wire_test, timeout: 30)
