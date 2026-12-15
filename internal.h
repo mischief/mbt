@@ -104,6 +104,10 @@ int torrent_set_v2(struct mbt_torrent *t, const uint8_t sha256[32]);
 int torrent_set_piece_layers(struct mbt_torrent *t, const void *buf, size_t len);
 /* A v2-only torrent: ask peers for the piece layers it lacks. */
 int torrent_fetch_layers(struct mbt_torrent *t);
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+/* Move the torrent clock on sec seconds, and run its timers once. */
+void torrent_fuzz_tick(struct mbt_torrent *t, unsigned sec);
+#endif
 struct mbt_conn;
 int torrent_add_peer_ih(struct mbt_torrent *t, struct mbt_conn *conn,
                         enum mbt_peer_source source, struct mbt_infohash *ih);

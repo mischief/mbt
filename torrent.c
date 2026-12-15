@@ -67,7 +67,12 @@ enum {
  * seed on a LAN. Re-arming requests lets the stall self-heal. */
 #define SNUB_RETRY_COOLDOWN 30  /* seconds */
 
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+/* Fuzz builds use a clock that only torrent_fuzz_tick moves. */
+static uint64_t fuzz_now = 1000000000000ULL;
+#endif
 static uint64_t now_usec(void);
+static time_t now_sec(void);
 
 /* Per-piece tracking (only allocated for active pieces) */
 struct piece_info {
@@ -1133,9 +1138,19 @@ torrent_deferred_peer_free(struct mbt_ev_timer *timer, void *v)
 static uint64_t
 now_usec(void)
 {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+	return fuzz_now;
+#else
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+#endif
+}
+
+static time_t
+now_sec(void)
+{
+	return (time_t)(now_usec() / 1000000);
 }
 
 /* --- Request timeout --- */
@@ -1224,7 +1239,7 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 
 	/* Anti-snubbing: mark peers with no data received for snub_timeout */
 	{
-		time_t now_t = time(NULL);
+		time_t now_t = now_sec();
 		struct torrent_peer *tp;
 
 		/* Recovery: un-snub peers past the retry cooldown that are currently
@@ -1513,6 +1528,17 @@ torrent_choke_cb(struct mbt_ev_timer *timer, void *v)
 	mbt_ev_timer_mod(timer, (uint64_t)t->timers.choke_interval * 1000000ULL);
 }
 
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+void
+torrent_fuzz_tick(struct mbt_torrent *t, unsigned sec)
+{
+	fuzz_now += (uint64_t)sec * 1000000;
+	torrent_timeout_cb(t->timeout_timer, t);
+	torrent_choke_cb(t->choke_timer, t);
+	torrent_pex_cb(t->pex_timer, t);
+}
+#endif
+
 /*
  * Duplicate connections to one peer id. These are normal with BEP 55, where
  * both sides dial at once and each may end up with an outgoing and an
@@ -1775,7 +1801,7 @@ on_piece(struct mbt_peer *p, uint32_t piece, uint32_t offset,
 
 	/* Download tokens consumed at request time (drive_peer) */
 
-	tp->last_recv = time(NULL);
+	tp->last_recv = now_sec();
 	if (tp->snubbed) {
 		tp->snubbed = 0;
 		mbt_log_debug(MBT_LOG_TORRENT, "%s:%hu: un-snubbed",
@@ -2370,7 +2396,7 @@ torrent_peer_writecb(struct mbt_conn *c, void *arg)
 		if (sv == 0) {
 			tp->bytes_to += pr->length;
 			tp->total_up += pr->length;
-			tp->last_sent = time(NULL);
+			tp->last_sent = now_sec();
 		}
 		free(pr);
 	}
@@ -2447,7 +2473,7 @@ on_request(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length,
 	if (sv == 0 && tp) {
 		tp->bytes_to += length;
 		tp->total_up += length;
-		tp->last_sent = time(NULL);
+		tp->last_sent = now_sec();
 	}
 }
 
@@ -2993,6 +3019,9 @@ mbt_torrent_new(struct mbt_torrent **out, struct mbt_torrent_config *cfg)
 	ASSERT_RETURN(cfg->ev, -EINVAL);
 	ASSERT_RETURN(cfg->ih, -EINVAL);
 	ASSERT_RETURN(cfg->peer_id, -EINVAL);
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+	fuzz_now = 1000000000000ULL;   /* each run starts at the same time */
+#endif
 	struct mbt_torrent *t;
 
 	t = calloc(1, sizeof(*t));
@@ -3538,7 +3567,7 @@ torrent_add_peer_ih(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer_
 	tp->torrent = t;
 	tp->source  = source;
 	mbt_peer_set_user(peer, tp);
-	tp->last_recv = time(NULL);
+	tp->last_recv = now_sec();
 	/* New peers start at the tail: they are choked and unproven. They earn
 	 * their way toward the head (where the unchoked, actively-delivering peers
 	 * sit) via the bytes_from reorder on each block received. */
@@ -3585,7 +3614,7 @@ torrent_add_peer_incoming_ih(struct mbt_torrent *t, struct mbt_conn *conn,
 	tp->torrent = t;
 	tp->source  = MBT_SOURCE_INCOMING;
 	mbt_peer_set_user(peer, tp);
-	tp->last_recv = time(NULL);
+	tp->last_recv = now_sec();
 	/* New peers start at the tail: they are choked and unproven. They earn
 	 * their way toward the head (where the unchoked, actively-delivering peers
 	 * sit) via the bytes_from reorder on each block received. */
