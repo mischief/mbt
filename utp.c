@@ -70,7 +70,11 @@ _Static_assert(UTP_MAX_RECV_PAYLOAD <= UINT16_MAX,
  * control aren't delayed. Halving the in-order ack rate ~halves the sender's
  * per-datagram recv cost, which profiling showed dominates a busy seeder's CPU
  * on a fast path. */
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+#define UTP_DELAYED_ACK_MS   0   /* the ack must not depend on fuzzer speed */
+#else
 #define UTP_DELAYED_ACK_MS   4
+#endif
 #define UTP_ACK_EVERY        3
 
 /*
@@ -295,9 +299,24 @@ struct mbt_utp_ctx {
 
 /* ---- helpers ---- */
 
+/* Fuzz builds use fixed ids, so that input can match them. */
+static uint16_t
+utp_rand16(void)
+{
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+	return 0x1000;
+#else
+	return (uint16_t)(arc4random() & 0xFFFF);
+#endif
+}
+
+/* Fuzz builds use a fixed clock: the packet timestamps are the only time. */
 static uint64_t
 utp_now_us(void)
 {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+	return 1000000000;
+#endif
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000000 + (uint64_t)ts.tv_nsec / 1000;
@@ -1395,7 +1414,7 @@ utp_handle_syn(struct mbt_utp_ctx *ctx,
 	s->recv_conn_id = recv_id;                       /* = X+1 */
 	s->send_conn_id = syn_id;                        /* = X */
 	s->ack_nr       = ntohs(h->seq_nr);
-	s->seq_nr       = (uint16_t)(arc4random() & 0xFFFF);
+	s->seq_nr       = utp_rand16();
 	s->send_una     = s->seq_nr;
 	s->reply_micro = utp_now_us32_c(s) - ntohl(h->timestamp_us);
 	s->peer_wnd     = ntohl(h->wnd_size);
@@ -1786,9 +1805,9 @@ mbt_utp_connect(struct mbt_utp_ctx *ctx,
 	if (!s) return -ENOMEM;
 
 	/* Pick recv_conn_id not already in use */
-	uint16_t cid;
-	do { cid = (uint16_t)(arc4random() & 0xFFFF); }
-	while (utp_ctx_find(ctx, cid));
+	uint16_t cid = utp_rand16();
+	while (utp_ctx_find(ctx, cid))
+		cid++;
 
 	/*
 	 * libutp connection-id scheme (its init args are seed, recv, send):

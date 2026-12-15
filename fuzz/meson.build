@@ -10,3 +10,6 @@ executable('fuzz_torrent', 'fuzz_torrent.c', link_with: [libmbt], include_direct
 # Links the objects: the piece layer calls are not in the shared library.
 executable('fuzz_peer', 'fuzz_peer.c', objects: libmbt.extract_all_objects(recursive: false),
            dependencies: deps, include_directories: [mbt_inc, include_directories('..')])
+# Links the objects: mbt_utp_ctx_new_mux is not in the shared library.
+executable('fuzz_utp', 'fuzz_utp.c', objects: libmbt.extract_all_objects(recursive: false),
+           dependencies: deps, include_directories: [mbt_inc, include_directories('..')])
