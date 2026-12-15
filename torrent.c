@@ -46,6 +46,7 @@ struct mbt_session;
 
 enum {
 	BLOCK_SIZE = 16384,
+	REQUEST_MAX = 128 * 1024,       /* the longest block a peer can ask for */
 	METADATA_BLOCK_SIZE = 16384,
 	METADATA_MAX = 64 * 1024 * 1024,
 	MOVE_BATCH_BYTES = 4 * 1024 * 1024,  /* copied per loop iteration */
@@ -1794,8 +1795,8 @@ on_piece(struct mbt_peer *p, uint32_t piece, uint32_t offset,
 	struct piece_info *pi = piece_info_find(t, piece);
 	size_t plen = piece_length_for(t, piece);
 
-	if (offset + len > plen)
-		return; /* out of bounds */
+	if (offset > plen || len > plen - offset)
+		return; /* out of bounds; the sum can wrap with a 32-bit size_t */
 
 	/* In endgame we duplicate-request the tail across peers, so a needed
 	 * piece may have no active piece_info here (its owner was choked/timed
@@ -2403,8 +2404,11 @@ on_request(struct mbt_peer *p, uint32_t piece, uint32_t offset, uint32_t length,
 		uint32_t rem = t->total_length % t->piece_length;
 		if (rem) plen = rem;
 	}
-	if (offset + length > plen)
+	/* Do not add: offset and length come from the peer, and the sum can wrap. */
+	if (length == 0 || length > REQUEST_MAX || offset > plen || length > plen - offset) {
+		mbt_peer_send_reject(p, piece, offset, length);
 		return;
+	}
 
 	uint8_t *buf = malloc(plen);
 	if (!buf)

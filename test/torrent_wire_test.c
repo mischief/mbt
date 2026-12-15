@@ -13,11 +13,13 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sha1.h>
 
 #include "mbt/conn.h"
 #include "mbt/event.h"
 #include "mbt/infohash.h"
 #include "mbt/log.h"
+#include "mbt/storage.h"
 #include "mbt/torrent.h"
 
 #define CHECK(c, ...) do { if (!(c)) { \
@@ -28,6 +30,9 @@
 #define BT_INTERESTED 2
 #define BT_REQUEST    6
 #define BT_PIECE      7
+#define BT_REJECT     16
+
+#define DATA_LEN      40000   /* one piece of 262144 */
 
 static const char IH_HEX[] = "0123456789abcdef0123456789abcdef01234567";
 
@@ -35,6 +40,7 @@ struct rig {
 	struct mbt_ev *ev;
 	struct mbt_infohash *ih;
 	struct mbt_torrent *t;
+	struct mbt_storage_memory *mem;
 	int fd;                 /* the peer's end */
 	uint8_t out[65536];     /* what the torrent sent */
 	size_t outlen;
@@ -107,10 +113,34 @@ count_msgs(const struct rig *r, uint8_t id)
 	return count;
 }
 
-/* A torrent with no metadata, as from a magnet, and one peer. */
-static void
-rig_open_magnet(struct rig *r)
+static uint8_t data[DATA_LEN];
+
+/* A single file torrent of data, in one piece. */
+static size_t
+make_info(char *buf, size_t cap)
 {
+	uint8_t h[20];
+	SHA1_CTX c;
+	int n;
+
+	for (size_t i = 0; i < sizeof(data); i++)
+		data[i] = (uint8_t)(i * 13 + i / 251);
+	SHA1Init(&c);
+	SHA1Update(&c, data, sizeof(data));
+	SHA1Final(h, &c);
+	n = snprintf(buf, cap, "d6:lengthi%de4:name1:a12:piece lengthi262144e6:pieces20:",
+	    DATA_LEN);
+	memcpy(buf + n, h, 20);
+	buf[n + 20] = 'e';
+	return (size_t)n + 21;
+}
+
+/* A torrent and one peer. With seed, the torrent has the data; without it,
+ * it has no metadata, as from a magnet. */
+static void
+rig_open(struct rig *r, int seed)
+{
+	char info[256];
 	static const uint8_t our_id[21] = "-MB0000-ourpeeridxxx";
 	static const uint8_t their_id[21] = "-XX0000-theirpeeridx";
 	static const uint8_t ext[8] = { 0 };
@@ -124,7 +154,18 @@ rig_open_magnet(struct rig *r)
 	struct mbt_torrent_config cfg = { .ev = r->ev, .ih = r->ih, .peer_id = our_id,
 		.timers = { .maintain_interval = 5, .choke_interval = 10, .pex_interval = 60,
 			    .request_timeout = 15, .keepalive_interval = 120, .snub_timeout = 60 } };
+	if (seed) {
+		CHECK((r->mem = mbt_storage_memory_new()) != NULL, "storage");
+		cfg.storage = mbt_storage_memory_storage(r->mem);
+		cfg.seed = 1;
+	}
 	CHECK(mbt_torrent_new(&r->t, &cfg) == 0, "torrent_new");
+	if (seed) {
+		size_t len = make_info(info, sizeof(info));
+
+		CHECK(mbt_storage_memory_put_file(r->mem, 0, data, sizeof(data)) == 0, "put");
+		CHECK(mbt_torrent_set_metadata(r->t, info, len) == 0, "metadata");
+	}
 	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "socketpair");
 	r->fd = sv[1];
 	CHECK(mbt_conn_new(r->ev, &conn, sv[0], NULL, NULL, NULL) == 0, "conn");
@@ -137,6 +178,7 @@ static void
 rig_close(struct rig *r)
 {
 	mbt_torrent_free(r->t);
+	mbt_storage_memory_destroy(r->mem);
 	mbt_infohash_unref(r->ih);
 	close(r->fd);
 	mbt_ev_destroy(r->ev);
@@ -150,7 +192,7 @@ test_request_before_metadata(void)
 	struct rig r;
 
 	printf("test_request_before_metadata\n"); fflush(stdout);
-	rig_open_magnet(&r);
+	rig_open(&r, 0);
 	CHECK(count_msgs(&r, BT_UNCHOKE) == 1, "peer not unchoked: the test needs it");
 	send_msg(r.fd, BT_INTERESTED, NULL, 0);
 	send_request(r.fd, 0, 0, 16384);
@@ -161,11 +203,70 @@ test_request_before_metadata(void)
 	rig_close(&r);
 }
 
+/* Find the first PIECE message, and return its block, or NULL. */
+static const uint8_t *
+first_piece(const struct rig *r, uint32_t *off, size_t *len)
+{
+	for (size_t o = 68; o + 4 <= r->outlen; ) {
+		const uint8_t *m = r->out + o;
+		size_t ml = (size_t)m[0] << 24 | (size_t)m[1] << 16 | (size_t)m[2] << 8 | m[3];
+
+		if (ml > 9 && o + 4 + ml <= r->outlen && m[4] == BT_PIECE) {
+			*off = (uint32_t)m[9] << 24 | (uint32_t)m[10] << 16 |
+			       (uint32_t)m[11] << 8 | m[12];
+			*len = ml - 9;
+			return m + 13;
+		}
+		o += 4 + ml;
+	}
+	return NULL;
+}
+
+/* Requests past the end of the piece, with offset and length that wrap
+ * when added, of no bytes, or too long: no data for any of them. Then a
+ * good request gets the right block. */
+static void
+test_request_bounds(void)
+{
+	static const uint32_t bad[][2] = {
+		{ 65535, 0xffff4000 },      /* the sum wraps to 16127 */
+		{ 0xffffc000, 0x8000 },     /* the sum wraps to 16384 */
+		{ 0xffffffff, 1 },
+		{ 0, 0 },
+		{ 0, 200000 },
+		{ DATA_LEN - 1, 2 },
+		{ DATA_LEN, 1 },
+	};
+	const uint8_t *blk;
+	uint32_t off;
+	size_t len;
+	struct rig r;
+
+	printf("test_request_bounds\n"); fflush(stdout);
+	rig_open(&r, 1);
+	send_msg(r.fd, BT_INTERESTED, NULL, 0);
+	pump(&r, 3);
+	CHECK(count_msgs(&r, BT_UNCHOKE) >= 1, "peer not unchoked: the test needs it");
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+		send_request(r.fd, 0, bad[i][0], bad[i][1]);
+	pump(&r, 5);
+	CHECK(count_msgs(&r, BT_PIECE) == 0, "sent data for a bad request");
+	CHECK(mbt_torrent_peer_count(r.t) == 1, "peer dropped");
+	send_request(r.fd, 0, 16384, 16384);
+	pump(&r, 5);
+	CHECK(count_msgs(&r, BT_PIECE) == 1, "no data for a good request");
+	blk = first_piece(&r, &off, &len);
+	CHECK(blk && off == 16384 && len == 16384 && memcmp(blk, data + 16384, len) == 0,
+	    "wrong block");
+	rig_close(&r);
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
 } tests[] = {
 	{ "request_before_metadata", test_request_before_metadata },
+	{ "request_bounds", test_request_bounds },
 };
 
 /* With no argument run every case; with a name, only that one. */
