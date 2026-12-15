@@ -400,13 +400,50 @@ utp_trace_pkt(const char *dir, const void *buf, size_t len)
 	    h->extension, len);
 }
 
+/* The address and port of a, as an IPv6 address (IPv4 is mapped). */
+static int
+utp_addr_key(const struct sockaddr *a, socklen_t alen, uint8_t ip[16], uint16_t *port)
+{
+	if (a->sa_family == AF_INET && alen >= (socklen_t)sizeof(struct sockaddr_in)) {
+		const struct sockaddr_in *a4 = (const struct sockaddr_in *)a;
+
+		memset(ip, 0, 10);
+		ip[10] = ip[11] = 0xff;
+		memcpy(ip + 12, &a4->sin_addr, 4);
+		*port = a4->sin_port;
+		return 0;
+	}
+	if (a->sa_family == AF_INET6 && alen >= (socklen_t)sizeof(struct sockaddr_in6)) {
+		const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)a;
+
+		memcpy(ip, &a6->sin6_addr, 16);
+		*port = a6->sin6_port;
+		return 0;
+	}
+	return -1;
+}
+
+static int
+utp_same_peer(const struct mbt_utp_sock *s, const struct sockaddr *a, socklen_t alen)
+{
+	uint8_t ip1[16], ip2[16];
+	uint16_t p1, p2;
+
+	return utp_addr_key((const struct sockaddr *)&s->peer_addr, s->peer_addrlen, ip1, &p1) == 0 &&
+	       utp_addr_key(a, alen, ip2, &p2) == 0 &&
+	       p1 == p2 && memcmp(ip1, ip2, 16) == 0;
+}
+
+/* A socket is the receive id and the peer address together: a packet with
+ * the right id from another address is not for it. */
 static struct mbt_utp_sock *
-utp_ctx_find(struct mbt_utp_ctx *ctx, uint16_t recv_id)
+utp_ctx_find(struct mbt_utp_ctx *ctx, uint16_t recv_id,
+             const struct sockaddr *from, socklen_t fromlen)
 {
 	struct utp_sock_list *h = &ctx->buckets[recv_id & (UTP_CONN_HASH_SIZE - 1)];
 	struct mbt_utp_sock *s;
 	SLIST_FOREACH(s, h, bucket_entry)
-		if (s->recv_conn_id == recv_id)
+		if (s->recv_conn_id == recv_id && utp_same_peer(s, from, fromlen))
 			return s;
 	return NULL;
 }
@@ -1404,7 +1441,7 @@ utp_handle_syn(struct mbt_utp_ctx *ctx,
 	uint16_t recv_id = (uint16_t)(syn_id + 1);
 
 	/* Silently drop if conn_id collides */
-	if (utp_ctx_find(ctx, recv_id))
+	if (utp_ctx_find(ctx, recv_id, src, srclen))
 		return;
 
 	struct mbt_utp_sock *s = utp_sock_new(ctx, src, srclen, NULL, NULL, NULL);
@@ -1771,7 +1808,7 @@ mbt_utp_recv(struct mbt_utp_ctx *ctx,
 	}
 
 	uint16_t conn_id = ntohs(h->conn_id);
-	struct mbt_utp_sock *s = utp_ctx_find(ctx, conn_id);
+	struct mbt_utp_sock *s = utp_ctx_find(ctx, conn_id, src, srclen);
 	if (!s) return -1;
 
 	switch (type) {
@@ -1806,7 +1843,7 @@ mbt_utp_connect(struct mbt_utp_ctx *ctx,
 
 	/* Pick recv_conn_id not already in use */
 	uint16_t cid = utp_rand16();
-	while (utp_ctx_find(ctx, cid))
+	while (utp_ctx_find(ctx, cid, addr, addrlen))
 		cid++;
 
 	/*

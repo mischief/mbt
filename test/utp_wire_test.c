@@ -33,7 +33,9 @@
 
 #define HDR 20
 #define ST_DATA  0
+#define ST_FIN   1
 #define ST_STATE 2
+#define ST_RESET 3
 #define ST_SYN   4
 #define WINDOW   32          /* default receive window, packets */
 #define STREAM_MAX (1 << 20)
@@ -42,6 +44,7 @@ struct wire {
 	struct mbt_ev *ev;
 	struct mbt_utp_ctx *ctx;
 	struct mbt_conn *conn;       /* server side of the connection */
+	int accepts;                 /* accept callbacks */
 	int raw;                     /* the remote peer's UDP socket */
 	struct sockaddr_in peer;     /* its address, the source of every packet */
 	uint16_t conn_id;            /* id the server expects on our DATA */
@@ -59,7 +62,10 @@ accept_cb(struct mbt_utp_ctx *ctx, struct mbt_conn *conn,
 {
 	struct wire *w = arg;
 	(void)ctx; (void)addr; (void)addrlen;
+	if (w->conn)
+		mbt_conn_free(w->conn);
 	w->conn = conn;
+	w->accepts++;
 }
 
 static void
@@ -467,6 +473,76 @@ test_beyond_recv_cap(void)
 	wire_close(&w);
 }
 
+/* A UDP socket on loopback, for a second remote address. */
+static int
+other_peer(struct sockaddr_in *a)
+{
+	socklen_t al = sizeof(*a);
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+	CHECK(fd >= 0, "socket");
+	memset(a, 0, sizeof(*a));
+	a->sin_family = AF_INET;
+	a->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(fd, (struct sockaddr *)a, sizeof(*a)) == 0, "bind");
+	CHECK(getsockname(fd, (struct sockaddr *)a, &al) == 0, "getsockname");
+	return fd;
+}
+
+/* Packets with the right connection id from another address: none of them
+ * reach the connection. The real peer's data still does. */
+static void
+test_other_source(void)
+{
+	uint8_t pkt[HDR + 64];
+	struct sockaddr_in b;
+	struct wire w;
+	struct plan p;
+	size_t len;
+	int fd;
+
+	printf("test_other_source\n"); fflush(stdout);
+	wire_open(&w, 700);
+	fd = other_peer(&b);
+	plan_make(&p, 1, size_500);
+	len = build(pkt, ST_DATA, w.conn_id, (uint16_t)(w.syn_seq + 1),
+	    (uint16_t)(w.srv_seq - 1), 0, (const uint8_t *)"injected", 8);
+	mbt_utp_recv(w.ctx, pkt, len, (struct sockaddr *)&b, sizeof(b));
+	len = build(pkt, ST_FIN, w.conn_id, (uint16_t)(w.syn_seq + 1),
+	    (uint16_t)(w.srv_seq - 1), 0, NULL, 0);
+	mbt_utp_recv(w.ctx, pkt, len, (struct sockaddr *)&b, sizeof(b));
+	len = build(pkt, ST_RESET, w.conn_id, 0, 0, 0, NULL, 0);
+	mbt_utp_recv(w.ctx, pkt, len, (struct sockaddr *)&b, sizeof(b));
+	drain(&w);
+	CHECK(w.got_len == 0, "data from another address reached the connection");
+	send_chunk(&w, &p, 0, 0);
+	expect_stream(&w, &p, 1, "other source");
+	plan_free(&p);
+	close(fd);
+	wire_close(&w);
+}
+
+/* Two peers that pick the same SYN id both connect. */
+static void
+test_same_id_two_sources(void)
+{
+	uint8_t pkt[HDR + 64];
+	struct sockaddr_in b;
+	struct wire w;
+	size_t len;
+	int fd;
+
+	printf("test_same_id_two_sources\n"); fflush(stdout);
+	wire_open(&w, 800);
+	fd = other_peer(&b);
+	len = build(pkt, ST_SYN, (uint16_t)(w.conn_id - 1), 900, 0, 0, NULL, 0);
+	CHECK(mbt_utp_recv(w.ctx, pkt, len, (struct sockaddr *)&b, sizeof(b)) == 0,
+	    "second SYN refused");
+	CHECK(w.accepts == 2, "accepts: %d", w.accepts);
+	close(fd);
+	wire_close(&w);
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -480,6 +556,8 @@ static const struct {
 	{ "duplicates", test_duplicates },
 	{ "beyond_recv_cap", test_beyond_recv_cap },
 	{ "random_shuffle", test_random_shuffle },
+	{ "other_source", test_other_source },
+	{ "same_id_two_sources", test_same_id_two_sources },
 };
 
 /* With no argument run every case; with a name, only that one (a failing
