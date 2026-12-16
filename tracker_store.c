@@ -86,7 +86,12 @@ mbt_tracker_store_new(struct mbt_tracker_store **out)
 	s->expire_secs = PEER_EXPIRE_SECS;
 	/* Random secret for connection_id HMAC */
 	arc4random_buf(s->secret, sizeof(s->secret));
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+	/* Same buckets in each run. */
+	s->hash_seed = 1;
+#else
 	arc4random_buf(&s->hash_seed, sizeof(s->hash_seed));
+#endif
 	*out = s;
 	return 0;
 }

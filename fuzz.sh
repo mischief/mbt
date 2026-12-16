@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run AFL++ with ASan and UBSan on one harness: bencode (default), metainfo, torrent, dht, lsd, magnet, mse, peer or utp.
+# Run AFL++ with ASan and UBSan on one harness: bencode (default), metainfo, torrent, dht, lsd, magnet, mse, peer, utp, tracker or trackerd.
 set -e
 
 cd "$(dirname "$0")"
@@ -9,11 +9,11 @@ case "$name" in
 bencode)
 	corpus=fuzz/corpus
 	;;
-metainfo|torrent|dht|lsd|magnet|mse|peer|utp)
+metainfo|torrent|dht|lsd|magnet|mse|peer|utp|tracker|trackerd)
 	corpus=fuzz/corpus_$name
 	;;
 *)
-	echo "usage: $0 [bencode|metainfo|torrent|dht|lsd|magnet|mse|peer|utp]" >&2
+	echo "usage: $0 [bencode|metainfo|torrent|dht|lsd|magnet|mse|peer|utp|tracker|trackerd]" >&2
 	exit 1
 	;;
 esac

@@ -13,3 +13,5 @@ executable('fuzz_peer', 'fuzz_peer.c', objects: libmbt.extract_all_objects(recur
 # Links the objects: mbt_utp_ctx_new_mux is not in the shared library.
 executable('fuzz_utp', 'fuzz_utp.c', objects: libmbt.extract_all_objects(recursive: false),
            dependencies: deps, include_directories: [mbt_inc, include_directories('..')])
+executable('fuzz_tracker', 'fuzz_tracker.c', link_with: [libmbt], include_directories: mbt_inc)
+executable('fuzz_trackerd', 'fuzz_trackerd.c', link_with: [libmbt], include_directories: mbt_inc)
