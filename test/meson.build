@@ -314,3 +314,5 @@ torrent_wire_test = executable('torrent_wire_test', 'torrent_wire_test.c', link_
 test('torrent_wire', torrent_wire_test, timeout: 30)
 resume_have_test = executable('resume_have_test', 'resume_have_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('resume_have', resume_have_test, timeout: 30)
+piece_cap_test = executable('piece_cap_test', 'piece_cap_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('piece_cap', piece_cap_test, timeout: 60)

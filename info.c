@@ -20,6 +20,11 @@
 #include "banned.h"
 
 #define PATH_LEN_MAX 1024
+/*
+ * Most pieces in one torrent. A v2-only info dict has no piece hashes, so a
+ * few bytes can name a huge count, and each piece costs memory.
+ */
+#define PIECES_MAX (1u << 22)
 
 #define PART_MAX 255           /* bytes in one file name */
 #define EXT_MAX  64            /* longest extension kept when a name is cut */
@@ -597,11 +602,13 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 		goto fail;
 
 	rv = -EINVAL;
+	if ((in->total_length - 1) / in->piece_length + 1 > PIECES_MAX) {
+		mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: more than %u pieces", PIECES_MAX);
+		goto fail;
+	}
 	if (in->v2_only) {
 		SHA2_CTX ctx;
 
-		if ((in->total_length - 1) / in->piece_length + 1 > UINT32_MAX)
-			goto fail;
 		if ((rv = info_dedup(in)) < 0)
 			goto fail;
 		in->piece_count = (uint32_t)((in->total_length - 1) / in->piece_length + 1);

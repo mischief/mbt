@@ -182,6 +182,8 @@ saves it for a session.
 imports the info dict (from a
 .Pa .torrent
 file or completed BEP 9 fetch) so the torrent can begin downloading.
+It refuses an info dict with more than 4194304 pieces with
+.Er EINVAL .
 Before metadata arrives the torrent stays in the
 .Dq init
 state.

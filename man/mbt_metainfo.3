@@ -138,6 +138,7 @@ Parses and builds .torrent metainfo files.
 .Pp
 .Fn mbt_metainfo_parse
 loads from a bencoded buffer.
+It refuses a torrent with more than 4194304 pieces.
 .Fn mbt_metainfo_new
 allocates an empty object for programmatic construction.
 .Fn mbt_metainfo_free
