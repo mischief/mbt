@@ -241,17 +241,11 @@ test_encode_keeps_info(void)
 	mbt_metainfo_free(mi);
 }
 
-/* The checks of the download path apply here too. */
+/* Metadata that cannot be used is refused. */
 static void
 test_parse_rejects(void)
 {
 	static const char *bad[] = {
-		/* a path that leaves the directory */
-		"d4:infod5:filesld6:lengthi18e4:pathl2:..1:xeee4:name1:t"
-		"12:piece lengthi16e6:pieces40:0123456789abcdef01230123456789abcdef0123ee",
-		/* an unsafe name */
-		"d4:infod6:lengthi18e4:name2:..12:piece lengthi16e"
-		"6:pieces40:0123456789abcdef01230123456789abcdef0123ee",
 		/* one piece hash for two pieces */
 		"d4:infod6:lengthi18e4:name1:t12:piece lengthi16e"
 		"6:pieces20:0123456789abcdef0123ee",

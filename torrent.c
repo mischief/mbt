@@ -3234,9 +3234,15 @@ metadata_parse(struct mbt_torrent *t, const void *info, size_t len)
 	if ((rv = info_parse(&in, info, len)) < 0)
 		return rv;
 	/* With no name in info, the magnet name names the data directory. */
-	if (!in.name && t->name && !info_path_ok(t->name)) {
-		info_clear(&in);
-		return -EINVAL;
+	if (!in.name && t->name) {
+		char *name = info_clean_name(t->name, strlen(t->name));
+
+		if (!name) {
+			info_clear(&in);
+			return -ENOMEM;
+		}
+		free(t->name);
+		t->name = name;
 	}
 	if (in.name) {
 		free(t->name);

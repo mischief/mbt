@@ -21,27 +21,139 @@
 
 #define PATH_LEN_MAX 1024
 
-/* Peers supply these paths. Refuse any that can leave the data directory. */
-int
-info_path_ok(const char *path)
+#define PART_MAX 255           /* bytes in one file name */
+#define EXT_MAX  64            /* longest extension kept when a name is cut */
+
+/* Length of the UTF-8 sequence at s, or 0 if it is not valid. */
+static size_t
+utf8_len(const uint8_t *s, size_t n)
 {
-	const char *p = path;
+	uint32_t c;
+	size_t len;
 
-	if (!p || *p == '\0' || *p == '/')
+	if (s[0] < 0x80)
+		return 1;
+	if (s[0] >= 0xc2 && s[0] <= 0xdf)
+		len = 2, c = s[0] & 0x1f;
+	else if (s[0] >= 0xe0 && s[0] <= 0xef)
+		len = 3, c = s[0] & 0x0f;
+	else if (s[0] >= 0xf0 && s[0] <= 0xf4)
+		len = 4, c = s[0] & 0x07;
+	else
 		return 0;
-	for (;;) {
-		size_t n = strcspn(p, "/");
-
-		if (n == 0 || (n == 1 && p[0] == '.') ||
-		    (n == 2 && p[0] == '.' && p[1] == '.'))
+	if (len > n)
+		return 0;
+	for (size_t i = 1; i < len; i++) {
+		if ((s[i] & 0xc0) != 0x80)
 			return 0;
-		if (p[n] == '\0')
-			return 1;
-		p += n + 1;
+		c = c << 6 | (s[i] & 0x3f);
 	}
+	if ((len == 3 && c < 0x800) || (len == 4 && (c < 0x10000 || c > 0x10ffff)) ||
+	    (c >= 0xd800 && c <= 0xdfff))
+		return 0;
+	return len;
 }
 
-/* Join the components of a path list with '/'. NULL if malformed or too long. */
+/* Cut s[0..n) to at most max bytes, not inside a UTF-8 sequence. */
+static size_t
+utf8_cut(const char *s, size_t n, size_t max)
+{
+	if (n <= max)
+		return n;
+	while (max > 0 && ((uint8_t)s[max] & 0xc0) == 0x80)
+		max--;
+	return max;
+}
+
+/*
+ * Write name, with suffix (or "") before its extension, to out, in at most
+ * PART_MAX bytes. The base is cut to fit. Returns the length.
+ */
+static size_t
+part_fit(const char *name, size_t n, const char *suffix, char *out)
+{
+	const char *dot = NULL;
+	size_t slen = strlen(suffix), ext = 0, base;
+
+	for (size_t i = n; i > 1; i--)
+		if (name[i - 1] == '.') {
+			dot = name + i - 1;
+			break;
+		}
+	if (dot && (size_t)(name + n - dot) <= EXT_MAX)
+		ext = (size_t)(name + n - dot);
+	base = utf8_cut(name, n - ext, PART_MAX - slen - ext);
+	memcpy(out, name, base);
+	memcpy(out + base, suffix, slen);
+	memcpy(out + base + slen, name + n - ext, ext);
+	return base + slen + ext;
+}
+
+/*
+ * Clean one path part from a torrent into out, which holds PART_MAX + 1
+ * bytes. '/', '\', control characters and bytes that are not UTF-8 become
+ * '_'. Returns the length, 0 for a part to drop: "", "." or "..".
+ */
+static ssize_t
+part_clean(const uint8_t *s, size_t n, char *out)
+{
+	char *tmp;
+	size_t w = 0;
+
+	if (n == 0 || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.'))
+		return 0;
+	if ((tmp = malloc(n)) == NULL)
+		return -ENOMEM;
+	for (size_t i = 0; i < n;) {
+		size_t len = utf8_len(s + i, n - i);
+
+		if (len == 0 || s[i] < 0x20 || s[i] == 0x7f || s[i] == '/' || s[i] == '\\') {
+			tmp[w++] = '_';
+			i++;
+			continue;
+		}
+		memcpy(tmp + w, s + i, len);
+		w += len;
+		i += len;
+	}
+	w = part_fit(tmp, w, "", out);
+	free(tmp);
+	out[w] = '\0';
+	return (ssize_t)w;
+}
+
+char *
+info_clean_name(const void *buf, size_t len)
+{
+	char part[PART_MAX + 1];
+	ssize_t n = part_clean(buf, len, part);
+
+	if (n < 0)
+		return NULL;
+	return n ? strndup(part, (size_t)n) : strdup("_");
+}
+
+/* Append a cleaned part to path, which holds PATH_LEN_MAX bytes. */
+static int
+path_add(char *path, size_t *plen, const uint8_t *s, size_t n)
+{
+	char part[PART_MAX + 1];
+	ssize_t r = part_clean(s, n, part);
+	size_t w = (size_t)r;
+
+	if (r <= 0)
+		return (int)r;
+	if (*plen + (*plen > 0) + w + 1 > PATH_LEN_MAX)
+		return -EINVAL;
+	if (*plen > 0)
+		path[(*plen)++] = '/';
+	memcpy(path + *plen, part, w);
+	*plen += w;
+	path[*plen] = '\0';
+	return 0;
+}
+
+/* Join the cleaned parts of a path list with '/'. NULL if malformed or too long. */
 static char *
 join_path(const struct mbt_be_value *list)
 {
@@ -53,17 +165,11 @@ join_path(const struct mbt_be_value *list)
 		return NULL;
 	path[0] = '\0';
 	TAILQ_FOREACH(comp, &list->listhead, next) {
-		if (comp->type != BE_STRING || memchr(comp->string.buf, '\0', comp->string.len))
+		if (comp->type != BE_STRING ||
+		    path_add(path, &n, comp->string.buf, comp->string.len) < 0)
 			return NULL;
-		if (n + comp->string.len + 2 > sizeof(path))
-			return NULL;
-		if (n > 0)
-			path[n++] = '/';
-		memcpy(path + n, comp->string.buf, comp->string.len);
-		n += comp->string.len;
-		path[n] = '\0';
 	}
-	return strdup(path);
+	return strdup(n ? path : "_");
 }
 
 static int
@@ -107,7 +213,11 @@ info_files(struct mbt_info *in, struct mbt_be_value *be)
 		file->offset = offset;
 		file->length = (uint64_t)len->integer;
 		offset += file->length;
-		file->path = join_path(mbt_be_find(f, "path"));
+		file->path = NULL;
+		if (in->meta_version == 1)
+			file->path = join_path(mbt_be_find(f, "path.utf-8"));
+		if (!file->path && !(file->path = join_path(mbt_be_find(f, "path"))))
+			return -EINVAL;
 		if (attr && attr->type == BE_STRING &&
 		    memchr(attr->string.buf, 'p', attr->string.len)) {
 			file->pad = 1;
@@ -146,7 +256,7 @@ tree_walk(const struct mbt_be_value *dir, char *path, size_t plen, int depth, st
 			struct mbt_be_value *root = mbt_be_find(e, "pieces root");
 			struct v2_file *f;
 
-			if (e->type != BE_DICTIONARY || plen == 0 || !len ||
+			if (e->type != BE_DICTIONARY || !len ||
 			    len->type != BE_INTEGER || len->integer < 0)
 				return -EINVAL;
 			if (len->integer > 0 &&
@@ -162,23 +272,20 @@ tree_walk(const struct mbt_be_value *dir, char *path, size_t plen, int depth, st
 				out->cap = cap;
 			}
 			f = &out->f[out->n];
-			if ((f->path = strndup(path, plen)) == NULL)
+			if ((f->path = plen ? strndup(path, plen) : strdup("_")) == NULL)
 				return -ENOMEM;
 			f->length = (uint64_t)len->integer;
 			f->root = len->integer > 0 ? root : NULL;
 			out->n++;
 			continue;
 		}
-		size_t n = plen + (plen > 0) + e->key_len;
+		size_t n = plen;
 		int rv;
 
-		if (n + 1 > PATH_LEN_MAX || memchr(e->key, '\0', e->key_len) || memchr(e->key, '/', e->key_len))
-			return -EINVAL;
-		if (plen > 0)
-			path[plen] = '/';
-		memcpy(path + plen + (plen > 0), e->key, e->key_len);
-		if ((rv = tree_walk(e, path, n, depth + 1, out)) < 0)
+		if ((rv = path_add(path, &n, (const uint8_t *)e->key, e->key_len)) < 0 ||
+		    (rv = tree_walk(e, path, n, depth + 1, out)) < 0)
 			return rv;
+		path[plen] = '\0';
 	}
 	return 0;
 }
@@ -296,6 +403,156 @@ out:
 	return rv;
 }
 
+/* Paths on disk so far: files, and the directories that hold them. */
+struct seen_ent {
+	struct seen_ent *next;
+	int is_file;
+	size_t len;
+	char s[];
+};
+
+struct seen {
+	struct seen_ent **b;
+	size_t mask;
+};
+
+static size_t
+seen_hash(const char *s, size_t n)
+{
+	uint64_t h = 14695981039346656037ULL;
+
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
+	return (size_t)h;
+}
+
+static struct seen_ent *
+seen_find(struct seen *t, const char *s, size_t n)
+{
+	struct seen_ent *e;
+
+	for (e = t->b[seen_hash(s, n) & t->mask]; e; e = e->next)
+		if (e->len == n && memcmp(e->s, s, n) == 0)
+			return e;
+	return NULL;
+}
+
+static int
+seen_add(struct seen *t, const char *s, size_t n, int is_file)
+{
+	struct seen_ent *e;
+	size_t h;
+
+	if (seen_find(t, s, n))
+		return 0;
+	if ((e = malloc(sizeof(*e) + n)) == NULL)
+		return -ENOMEM;
+	h = seen_hash(s, n) & t->mask;
+	e->is_file = is_file;
+	e->len = n;
+	memcpy(e->s, s, n);
+	e->next = t->b[h];
+	t->b[h] = e;
+	return 0;
+}
+
+/*
+ * Find a part of path that clashes with an earlier file: a directory that is
+ * a file, or the whole path that exists. Returns 1 and sets [*ps, *pe).
+ */
+static int
+path_clash(struct seen *t, const char *path, size_t *ps, size_t *pe)
+{
+	size_t len = strlen(path), start = 0;
+	struct seen_ent *e;
+
+	for (size_t i = 0; i < len; i++) {
+		if (path[i] != '/')
+			continue;
+		if ((e = seen_find(t, path, i)) && e->is_file) {
+			*ps = start;
+			*pe = i;
+			return 1;
+		}
+		start = i + 1;
+	}
+	*ps = start;
+	*pe = len;
+	return seen_find(t, path, len) != NULL;
+}
+
+/* Give the part [ps, pe) of *path the first free ".N" suffix. */
+static int
+path_rename(struct seen *t, char **path, size_t ps, size_t pe)
+{
+	size_t len = strlen(*path);
+	char *np = malloc(len + PART_MAX + 2);
+
+	if (!np)
+		return -ENOMEM;
+	for (unsigned k = 1;; k++) {
+		char suffix[16];
+		size_t w;
+		struct seen_ent *e;
+
+		snprintf(suffix, sizeof(suffix), ".%u", k);
+		memcpy(np, *path, ps);
+		w = ps + part_fit(*path + ps, pe - ps, suffix, np + ps);
+		e = seen_find(t, np, w);
+		if (e && (pe == len || e->is_file))
+			continue;
+		memcpy(np + w, *path + pe, len - pe + 1);
+		free(*path);
+		*path = np;
+		return 0;
+	}
+}
+
+/*
+ * Two files must not share a path, and a file must not be the directory of
+ * another. Rename a later file that clashes: "a.txt" becomes "a.1.txt".
+ */
+static int
+info_dedup(struct mbt_info *in)
+{
+	struct seen t = {0};
+	size_t count = 1, nb = 16;
+	int rv = 0;
+
+	for (int i = 0; i < in->file_count; i++)
+		for (const char *c = in->files[i].path; *c; c++)
+			count += *c == '/';
+	count += (size_t)in->file_count;
+	while (nb < count * 2)
+		nb *= 2;
+	if ((t.b = calloc(nb, sizeof(*t.b))) == NULL)
+		return -ENOMEM;
+	t.mask = nb - 1;
+	for (int i = 0; i < in->file_count && rv == 0; i++) {
+		struct mbt_file *f = &in->files[i];
+		size_t ps, pe;
+
+		if (f->pad)
+			continue;
+		while (rv == 0 && path_clash(&t, f->path, &ps, &pe))
+			rv = path_rename(&t, &f->path, ps, pe);
+		for (size_t j = 0; rv == 0 && f->path[j]; j++)
+			if (f->path[j] == '/')
+				rv = seen_add(&t, f->path, j, 0);
+		if (rv == 0)
+			rv = seen_add(&t, f->path, strlen(f->path), 1);
+	}
+	for (size_t i = 0; i < nb; i++)
+		while (t.b[i]) {
+			struct seen_ent *e = t.b[i];
+
+			t.b[i] = e->next;
+			free(e);
+		}
+	free(t.b);
+	return rv;
+}
+
 int
 info_parse(struct mbt_info *in, const void *buf, size_t len)
 {
@@ -307,13 +564,13 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 	if (mbt_be_value_parse(buf, len, &be) <= 0 || be->type != BE_DICTIONARY)
 		return -EINVAL;
 
-	v = mbt_be_find(be, "name");
-	if (v && v->type == BE_STRING && v->string.len > 0) {
-		if (memchr(v->string.buf, '\0', v->string.len))
-			return -EINVAL;
-		if ((in->name = strndup((const char *)v->string.buf, v->string.len)) == NULL)
-			return -ENOMEM;
-	}
+	/* Old clients put UTF-8 in name.utf-8 and path.utf-8. BEP 52 names are UTF-8. */
+	v = mbt_be_find(be, "meta version") ? NULL : mbt_be_find(be, "name.utf-8");
+	if (!v || v->type != BE_STRING || v->string.len == 0)
+		v = mbt_be_find(be, "name");
+	if (v && v->type == BE_STRING && v->string.len > 0 &&
+	    (in->name = info_clean_name(v->string.buf, v->string.len)) == NULL)
+		return -ENOMEM;
 
 	v = mbt_be_find(be, "piece length");
 	if (!v || v->type != BE_INTEGER || v->integer <= 0 || v->integer > UINT32_MAX) {
@@ -340,16 +597,12 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 		goto fail;
 
 	rv = -EINVAL;
-	if (in->name && !info_path_ok(in->name))
-		goto unsafe;
-	for (int i = 0; i < in->file_count; i++)
-		if (!info_path_ok(in->files[i].path))
-			goto unsafe;
-
 	if (in->v2_only) {
 		SHA2_CTX ctx;
 
 		if ((in->total_length - 1) / in->piece_length + 1 > UINT32_MAX)
+			goto fail;
+		if ((rv = info_dedup(in)) < 0)
 			goto fail;
 		in->piece_count = (uint32_t)((in->total_length - 1) / in->piece_length + 1);
 		SHA256Init(&ctx);
@@ -377,10 +630,11 @@ info_parse(struct mbt_info *in, const void *buf, size_t len)
 		SHA256Update(&ctx, buf, len);
 		SHA256Final(in->sha256, &ctx);
 	}
+	/* After the hybrid check: the file tree has the names before a rename. */
+	if ((rv = info_dedup(in)) < 0)
+		goto fail;
 	return 0;
 
-unsafe:
-	mbt_log_warn(MBT_LOG_TORRENT, "rejecting metadata: unsafe file path");
 fail:
 	info_clear(in);
 	return rv;

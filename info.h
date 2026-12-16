@@ -26,7 +26,7 @@ struct mbt_info {
 /* Parse and check an info dict. On failure nothing is kept. */
 int info_parse(struct mbt_info *in, const void *buf, size_t len);
 void info_clear(struct mbt_info *in);
-/* Nonzero for a relative path that stays inside its directory. */
-int info_path_ok(const char *path);
+/* One path part from a peer, made safe for a file name. NULL if out of memory. */
+char *info_clean_name(const void *buf, size_t len);
 
 #endif

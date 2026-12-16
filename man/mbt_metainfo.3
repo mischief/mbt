@@ -164,6 +164,41 @@ Accessors taking an
 .Fa idx
 are 0-based over the respective item list.
 .Pp
+.Fn mbt_metainfo_name
+and
+.Fn mbt_metainfo_file_path
+give the names that the data gets on disk, which can differ from the bytes
+in the torrent.
+In a v1 torrent,
+.Dq name.utf-8
+and
+.Dq path.utf-8
+replace
+.Dq name
+and
+.Dq path .
+A path part of
+.Dq ,
+.Dq \&.
+or
+.Dq \&..
+is dropped.
+A
+.Sq / ,
+a
+.Sq \e ,
+a control character or a byte that is not UTF-8 becomes
+.Sq _ .
+A part over 255 bytes is cut, and keeps an extension of up to 64 bytes.
+An empty name or path becomes
+.Dq _ .
+A file that has the path of an earlier file, or of its directory, gets a
+suffix before its extension:
+.Pa a.txt
+becomes
+.Pa a.1.txt .
+Web seed URLs use these names too.
+.Pp
 .Fn mbt_metainfo_file_pad
 returns nonzero for a BEP 47 padding file, a file with
 .Sq p
