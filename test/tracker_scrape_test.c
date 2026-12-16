@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: ISC
-/* Scrape over HTTP (BEP 48) and UDP (BEP 15) reports one swarm the same way. */
+/*
+ * Scrape over HTTP (BEP 48) and UDP (BEP 15) reports one swarm the same way.
+ * A bad request gets a failure or no reply, and changes nothing.
+ */
 #include <arpa/inet.h>
 #include <assert.h>
 #include <netinet/in.h>
@@ -152,6 +155,21 @@ test_http(void)
 }
 
 static void
+test_bad_announce(void)
+{
+	int torrents = mbt_tracker_store_num_torrents(store);
+	int peers = mbt_tracker_store_num_peers(store);
+
+	check_failure("/announce?port=7000&left=0", "missing info_hash");
+	check_failure("/announce?info_hash=short&port=7000", "invalid info_hash");
+	check_failure("/announce?info_hash=%zz" HASH_A "&port=7000", "invalid info_hash");
+	check_failure("/announce?info_hash=" HASH_A "x&port=7000", "invalid info_hash");
+	check_failure("/announce?info_hash=" HASH_A "&info_hash=x&port=7000", "invalid info_hash");
+	assert(mbt_tracker_store_num_torrents(store) == torrents);
+	assert(mbt_tracker_store_num_peers(store) == peers);
+}
+
+static void
 udp_exchange(int fd, const void *req, size_t len, void *out, size_t want)
 {
 	assert(send(fd, req, len, 0) == (ssize_t)len);
@@ -175,6 +193,11 @@ test_udp(void)
 
 	assert(fd >= 0);
 	assert(connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0);
+	/* A connect without the protocol_id gets no reply. */
+	assert(send(fd, req, 16, 0) == 16);
+	for (int i = 0; i < 20; i++)
+		mbt_ev_step(ev, 10);
+	assert(recv(fd, resp, sizeof(resp), MSG_DONTWAIT) < 0);
 	/* BEP 15 protocol_id, then action 0. */
 	memcpy(req, "\x00\x00\x04\x17\x27\x10\x19\x80", 8);
 	udp_exchange(fd, req, 16, resp, 16);
@@ -201,6 +224,13 @@ main(void)
 	assert(mbt_tracker_http_new(&th, ev, 0, store) == 0);
 	assert(mbt_tracker_server_new(&us, ev, 0, store) == 0);
 
+	/* A port in use fails, and frees the store that the server made. */
+	struct mbt_tracker_http *th2 = NULL;
+	struct mbt_tracker_server *us2 = NULL;
+
+	assert(mbt_tracker_http_new(&th2, ev, mbt_tracker_http_port(th), NULL) < 0 && !th2);
+	assert(mbt_tracker_server_new(&us2, ev, mbt_tracker_server_port(us), NULL) < 0 && !us2);
+
 	announce(HASH_A, 6000, 5);    /* a leecher that finishes */
 	announce(HASH_A, 6000, 0);
 	announce(HASH_A, 6000, 0);    /* a repeat counts once */
@@ -208,6 +238,7 @@ main(void)
 	announce(HASH_A, 6002, 9);    /* leecher */
 
 	test_http();
+	test_bad_announce();
 	test_udp();
 
 	mbt_tracker_server_free(us);

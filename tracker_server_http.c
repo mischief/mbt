@@ -186,6 +186,7 @@ handle_request(struct mbt_tracker_http *th, int cfd, struct sockaddr_storage *fr
 
 	/* Parse query params */
 	uint8_t info_hash[20] = {0};
+	int ih_state = 0;         /* 0 missing, 1 good, -1 bad */
 	uint16_t peer_port = 0;
 	int64_t left = -1;
 	int compact = 1;
@@ -196,6 +197,8 @@ handle_request(struct mbt_tracker_http *th, int cfd, struct sockaddr_storage *fr
 
 	char *param, *saveptr;
 	char *qs_copy = strdup(qs);
+	if (!qs_copy)
+		return;
 	for (param = strtok_r(qs_copy, "&", &saveptr); param;
 	     param = strtok_r(NULL, "&", &saveptr)) {
 		char *eq = strchr(param, '=');
@@ -204,7 +207,7 @@ handle_request(struct mbt_tracker_http *th, int cfd, struct sockaddr_storage *fr
 		char *key = param, *val = eq + 1;
 
 		if (strcmp(key, "info_hash") == 0)
-			urldecode_infohash(val, info_hash);
+			ih_state = ih_state >= 0 && urldecode_infohash(val, info_hash) == 0 ? 1 : -1;
 		else if (strcmp(key, "event") == 0)
 			stopped = strcmp(val, "stopped") == 0;
 		else if (strcmp(key, "port") == 0)
@@ -217,6 +220,10 @@ handle_request(struct mbt_tracker_http *th, int cfd, struct sockaddr_storage *fr
 			numwant = mbt_parse_int(val, 0, 50, '\0', &num) == 0 ? (int)num : 50;
 	}
 	free(qs_copy);
+	if (ih_state <= 0) {
+		send_failure(cfd, ih_state ? "invalid info_hash" : "missing info_hash");
+		return;
+	}
 
 	if (numwant <= 0 || numwant > 50) numwant = 50;
 
@@ -361,26 +368,38 @@ int
 mbt_tracker_http_new(struct mbt_tracker_http **out, struct mbt_ev *ev, uint16_t port, struct mbt_tracker_store *store)
 {
 	struct mbt_tracker_http *th = calloc(1, sizeof(*th));
+	int rv;
+
 	if (!th) return -ENOMEM;
 
 	th->ev = ev;
-	if (store) { th->store = store; th->owns_store = 0; } else { mbt_tracker_store_new(&th->store); th->owns_store = 1; }
+	th->store = store;
+	if (!store) {
+		if ((rv = mbt_tracker_store_new(&th->store)) < 0)
+			goto fail;
+		th->owns_store = 1;
+	}
 	th->port = port;
 	TAILQ_INIT(&th->conns);
 
-	int rv = mbt_listen_tcp(&th->listener, ev, port, http_accept_cb, th);
-	if (rv < 0) { free(th); return rv; }
+	if ((rv = mbt_listen_tcp(&th->listener, ev, port, http_accept_cb, th)) < 0)
+		goto fail;
 
 	th->port = th->listener.port;
 	if ((rv = mbt_ev_timer_new(ev, &th->gc_timer, mbt_tracker_store_gc_usec(th->store),
 	                           http_gc_cb, th)) < 0) {
 		mbt_listener_close(&th->listener);
-		free(th);
-		return rv;
+		goto fail;
 	}
 	mbt_log_info(MBT_LOG_SESSION, "HTTP tracker listening on port %hu", th->port);
 	*out = th;
 	return 0;
+
+fail:
+	if (th->owns_store)
+		mbt_tracker_store_free(th->store);
+	free(th);
+	return rv;
 }
 
 void

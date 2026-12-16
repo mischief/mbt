@@ -74,6 +74,8 @@ tracker_recv(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 
 	if (action == ACTION_CONNECT) {
 		/* Connect request: return connection_id */
+		if (connection_id != CONNECT_MAGIC)
+			return;
 		uint32_t a = htonl(ACTION_CONNECT);
 		uint32_t tid = htonl(transaction_id);
 		uint64_t cid = __builtin_bswap64(mbt_tracker_store_make_connection_id(ts->store, &from));
@@ -192,26 +194,38 @@ int
 mbt_tracker_server_new(struct mbt_tracker_server **out, struct mbt_ev *ev, uint16_t port, struct mbt_tracker_store *store)
 {
 	struct mbt_tracker_server *ts = calloc(1, sizeof(*ts));
+	int rv;
+
 	if (!ts) return -ENOMEM;
 
-	if (store) { ts->store = store; ts->owns_store = 0; } else { mbt_tracker_store_new(&ts->store); ts->owns_store = 1; }
+	ts->store = store;
+	if (!store) {
+		if ((rv = mbt_tracker_store_new(&ts->store)) < 0)
+			goto fail;
+		ts->owns_store = 1;
+	}
 
 	ts->ev = ev;
 	ts->port = port;
 
-	int rv = mbt_listen_udp(&ts->listener, ev, port, tracker_recv, ts);
-	if (rv < 0) { free(ts); return rv; }
+	if ((rv = mbt_listen_udp(&ts->listener, ev, port, tracker_recv, ts)) < 0)
+		goto fail;
 	ts->port = ts->listener.port;
 	if ((rv = mbt_ev_timer_new(ev, &ts->gc_timer, mbt_tracker_store_gc_usec(ts->store),
 	                           tracker_gc_cb, ts)) < 0) {
 		mbt_listener_close(&ts->listener);
-		free(ts);
-		return rv;
+		goto fail;
 	}
 
 	mbt_log_info(MBT_LOG_SESSION, "tracker server listening on UDP port %hu", port);
 	*out = ts;
 	return 0;
+
+fail:
+	if (ts->owns_store)
+		mbt_tracker_store_free(ts->store);
+	free(ts);
+	return rv;
 }
 
 uint16_t
