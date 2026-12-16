@@ -35,6 +35,16 @@ The saved data is the .torrent file as it was added, or for a magnet its info
 dictionary, plus the data directory, the time the torrent was added, and its
 trackers and web seeds.
 Fallback trackers are not saved, because the caller adds them at each start.
+.Pp
+A save also stores the data from
+.Xr mbt_torrent_resume_data 3 ,
+in the
+.Fa resume
+field of
+.Vt struct mbt_state_entry .
+The session saves after each piece and after each verify.
+At the next start the torrent then takes its pieces with no verify, if the
+files did not change.
 .Sh RETURN VALUES
 .Fn mbt_state_open
 returns 0 on success or a negative errno value on failure.

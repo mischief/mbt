@@ -159,6 +159,18 @@ state_save(void *ctx, struct mbt_torrent *t, int sync)
 	if (mbt_be_dict_append(resume, "trackers", tl) < 0) return -ENOMEM;
 	if (mbt_be_dict_append(resume, "webseeds", wl) < 0) return -ENOMEM;
 
+	/* Without it the next start hashes all pieces again. */
+	void *have = NULL;
+	size_t have_len = 0;
+
+	if (mbt_torrent_resume_data(t, &have, &have_len) == 0) {
+		int arv = mbt_be_dict_append_string(resume, "have", have, have_len);
+
+		free(have);
+		if (arv < 0)
+			return -ENOMEM;
+	}
+
 	unsigned char *enc = NULL;
 	size_t enc_len = 0;
 	if (mbt_be_value_encode(resume, &enc, &enc_len) < 0) return -ENOMEM;
@@ -255,6 +267,8 @@ state_enumerate_impl(void *ctx,
 		snprintf(rpath, sizeof(rpath), "%s/%.*s.resume",
 		         st->dir, (int)(nlen - 8), de->d_name);
 		const char *data_dir = NULL;
+		const void *have = NULL;
+		size_t have_len = 0;
 		int64_t added = 0;
 		_cleanup_be_ struct mbt_be_value *resume = NULL;
 		FILE *rfp = fopen(rpath, "rb");
@@ -279,6 +293,11 @@ state_enumerate_impl(void *ctx,
 			v = mbt_be_find(resume, "added");
 			if (v && v->type == BE_INTEGER)
 				added = v->integer;
+			v = mbt_be_find(resume, "have");
+			if (v && v->type == BE_STRING) {
+				have = v->string.buf;
+				have_len = v->string.len;
+			}
 		}
 
 		const char *trackers[MAX_SAVED_URLS], *webseeds[MAX_SAVED_URLS];
@@ -291,6 +310,8 @@ state_enumerate_impl(void *ctx,
 			.tracker_count = url_list(resume, "trackers", trackers),
 			.webseeds      = webseeds,
 			.webseed_count = url_list(resume, "webseeds", webseeds),
+			.resume        = have,
+			.resume_len    = have_len,
 		};
 		rv = cb(&entry, arg);
 		free(tbuf);

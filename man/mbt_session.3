@@ -218,6 +218,13 @@ It hashes each piece at its first upload.
 A piece that does not match stops the torrent with
 .Er EIO .
 .Pp
+.Fa resume
+and
+.Fa resume_len
+give data from
+.Xr mbt_torrent_resume_data 3 ,
+to skip the verify at start.
+.Pp
 Adding a torrent the session has returns that torrent and ignores
 .Fa cfg .
 Metainfo for a torrent with no metadata supplies its metadata.

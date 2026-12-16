@@ -223,6 +223,8 @@ struct mbt_torrent {
 	int no_download; /* read-only storage: request no pieces */
 	int no_upload;   /* send no pieces */
 	int seed_mode;   /* the data is whole: no verify at start */
+	void *resume;    /* from mbt_torrent_resume_data, used at the first attach */
+	size_t resume_len;
 	struct mbt_bitmap *checked; /* seed mode: pieces hashed since the start */
 	uint64_t down_gone;      /* bytes from peers that left */
 	uint64_t up_gone;        /* bytes to peers that left */
@@ -3040,6 +3042,10 @@ mbt_torrent_new(struct mbt_torrent **out, struct mbt_torrent_config *cfg)
 	t->webseed_policy = cfg->webseed;
 	t->no_upload = cfg->no_upload;
 	t->seed_mode = cfg->seed;
+	if (cfg->resume && cfg->resume_len > 0 && (t->resume = malloc(cfg->resume_len))) {
+		memcpy(t->resume, cfg->resume, cfg->resume_len);
+		t->resume_len = cfg->resume_len;
+	}
 
 	mbt_peerdb_init(&t->peerdb);
 	TAILQ_INIT(&t->peers);
@@ -3067,6 +3073,7 @@ mbt_torrent_free(struct mbt_torrent *t)
 	webseed_set_free(t->webseeds);
 	t->webseeds = NULL;
 	torrent_source_clear(t);
+	free(t->resume);
 
 	/* Free peers */
 	while (!TAILQ_EMPTY(&t->peers)) {
@@ -3198,6 +3205,118 @@ seed_check(struct mbt_torrent *t, uint32_t piece, const uint8_t *buf, size_t len
 	return 0;
 }
 
+/* A list of [size, mtime sec, mtime nsec] for each file with data on disk. */
+static int
+resume_stamps(struct mbt_torrent *t, struct mbt_be_value **out)
+{
+	_cleanup_be_ struct mbt_be_value *list = NULL;
+	int rv;
+
+	if (!t->storage_h || !t->storage->ops->stamp)
+		return -ENOTSUP;
+	if ((rv = mbt_be_list_new(&list)) < 0)
+		return rv;
+	for (int i = 0; i < t->file_count; i++) {
+		_cleanup_be_ struct mbt_be_value *l = NULL, *v = NULL;
+		struct mbt_file_stamp st;
+		int64_t f[3];
+
+		if (t->files[i].pad)
+			continue;
+		if ((rv = t->storage->ops->stamp(t->storage_h, i, &st)) < 0)
+			return rv;
+		f[0] = (int64_t)st.size;
+		f[1] = st.mtime_sec;
+		f[2] = st.mtime_nsec;
+		if ((rv = mbt_be_list_new(&l)) < 0)
+			return rv;
+		for (int k = 0; k < 3; k++) {
+			if ((rv = mbt_be_integer_new(&v, f[k])) < 0)
+				return rv;
+			mbt_be_list_append(l, v);
+			mbt_be_unrefp(&v);
+		}
+		mbt_be_list_append(list, l);
+	}
+	*out = list;
+	list = NULL;
+	return 0;
+}
+
+int
+mbt_torrent_resume_data(struct mbt_torrent *t, void **out, size_t *len)
+{
+	_cleanup_be_ struct mbt_be_value *d = NULL, *stamps = NULL;
+	unsigned char *enc;
+	uint8_t *bits;
+	size_t nbytes;
+	int rv;
+
+	ASSERT_RETURN(t && out && len, -EINVAL);
+	/* Bits from a partial verify would mark the rest as missing. */
+	if (!t->have || t->verifying || t->move)
+		return -EAGAIN;
+	if ((rv = resume_stamps(t, &stamps)) < 0)
+		return rv;
+	nbytes = mbt_bitmap_bytes(t->have);
+	if ((bits = malloc(nbytes)) == NULL)
+		return -ENOMEM;
+	mbt_bitmap_raw(t->have, bits, nbytes);
+	rv = mbt_be_dict_new(&d);
+	if (rv == 0)
+		rv = mbt_be_dict_append(d, "files", stamps);
+	if (rv == 0)
+		rv = mbt_be_dict_append_string(d, "pieces", bits, nbytes);
+	free(bits);
+	if (rv < 0 || (rv = mbt_be_value_encode(d, &enc, len)) < 0)
+		return rv;
+	*out = enc;
+	return 0;
+}
+
+/* Take the saved have bits if the files are as they were. Returns 1 if taken. */
+static int
+resume_apply(struct mbt_torrent *t)
+{
+	_cleanup_be_ struct mbt_be_value *d = NULL, *now = NULL;
+	struct mbt_be_value *saved, *bits, *a, *b;
+	size_t nbytes = (t->piece_count + 7) / 8;
+	const uint8_t *p;
+
+	if (mbt_be_value_parse(t->resume, t->resume_len, &d) <= 0 || d->type != BE_DICTIONARY ||
+	    resume_stamps(t, &now) < 0)
+		return 0;
+	saved = mbt_be_find(d, "files");
+	bits = mbt_be_find(d, "pieces");
+	if (!saved || saved->type != BE_LIST || !bits || bits->type != BE_STRING ||
+	    bits->string.len != nbytes)
+		return 0;
+	/* Same stamps in the same order. Encoded lists compare as bytes. */
+	a = TAILQ_FIRST(&saved->listhead);
+	b = TAILQ_FIRST(&now->listhead);
+	for (; a && b; a = TAILQ_NEXT(a, next), b = TAILQ_NEXT(b, next)) {
+		struct mbt_be_value *x = TAILQ_FIRST(&a->listhead), *y = TAILQ_FIRST(&b->listhead);
+
+		if (a->type != BE_LIST)
+			return 0;
+		for (; x && y; x = TAILQ_NEXT(x, next), y = TAILQ_NEXT(y, next))
+			if (x->type != BE_INTEGER || x->integer != y->integer)
+				return 0;
+		if (x || y)
+			return 0;
+	}
+	if (a || b)
+		return 0;
+	p = bits->string.buf;
+	for (uint32_t i = 0; i < t->piece_count; i++)
+		if ((p[i / 8] & (0x80 >> (i % 8))) && mbt_bitmap_isset(t->have, i) <= 0) {
+			mbt_bitmap_set(t->have, i);
+			t->have_count++;
+			bucket_piece_complete(t, i);
+		}
+	return 1;
+}
+
 static int
 storage_attach(struct mbt_torrent *t)
 {
@@ -3213,6 +3332,19 @@ storage_attach(struct mbt_torrent *t)
 	                 t->storage->ops->read_only(t->storage_h) > 0;
 	if (t->storage_h && t->storage->ops->read_piece && !t->verifying && t->seed_mode)
 		return seed_attach(t);
+	if (t->resume) {
+		int ok = t->storage_h && !t->verifying && resume_apply(t);
+
+		free(t->resume);
+		t->resume = NULL;
+		if (ok) {
+			mbt_log_info(MBT_LOG_TORRENT, "resume data: %u of %u pieces, no verify",
+			             t->have_count, t->piece_count);
+			t->verify_cursor = t->piece_count;
+			return mbt_ev_timer_new(t->ev, &t->verify_timer, 0, verify_tick, t);
+		}
+		mbt_log_info(MBT_LOG_TORRENT, "resume data does not match the files: verify");
+	}
 	if (t->storage_h && t->storage->ops->read_piece && !t->verifying) {
 		t->verify_buf = malloc(t->piece_length);
 		if (t->verify_buf) {

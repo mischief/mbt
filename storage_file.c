@@ -432,6 +432,22 @@ file_read_piece(struct mbt_storage_handle *handle, uint32_t index, void *buf, si
 }
 
 static int
+file_stamp(struct mbt_storage_handle *handle, int idx, struct mbt_file_stamp *out)
+{
+	struct file_torrent *h = (struct file_torrent *)handle;
+	struct stat st;
+
+	if (idx < 0 || idx >= h->count || h->entries[idx].fd < 0)
+		return -ENOENT;
+	if (fstat(h->entries[idx].fd, &st) < 0)
+		return -errno;
+	out->size = (uint64_t)st.st_size;
+	out->mtime_sec = (int64_t)st.st_mtim.tv_sec;
+	out->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+	return 0;
+}
+
+static int
 file_have_piece(struct mbt_storage_handle *handle, uint32_t index)
 {
 	(void)handle;
@@ -453,6 +469,7 @@ static const struct mbt_storage_ops file_ops = {
 	.write_piece = file_write_piece,
 	.read_piece  = file_read_piece,
 	.have_piece  = file_have_piece,
+	.stamp       = file_stamp,
 	.close       = file_close,
 	.destroy     = file_destroy,
 	.remove      = file_remove,

@@ -169,6 +169,22 @@ fd_close(struct mbt_storage_handle *h)
 	((struct mbt_storage_fd *)h)->opened = 0;
 }
 
+static int
+fd_stamp(struct mbt_storage_handle *h, int idx, struct mbt_file_stamp *out)
+{
+	struct mbt_storage_fd *f = (struct mbt_storage_fd *)h;
+	struct stat st;
+
+	if (idx != 0)
+		return -ENOENT;
+	if (fstat(f->fd, &st) < 0)
+		return -errno;
+	out->size = (uint64_t)st.st_size;
+	out->mtime_sec = (int64_t)st.st_mtim.tv_sec;
+	out->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+	return 0;
+}
+
 static void
 fd_destroy(void *ctx)
 {
@@ -183,6 +199,7 @@ static const struct mbt_storage_ops fd_ops = {
 	.write_piece = fd_write_piece,
 	.read_piece  = fd_read_piece,
 	.read_only   = fd_read_only,
+	.stamp       = fd_stamp,
 	.close       = fd_close,
 	.destroy     = fd_destroy,
 };

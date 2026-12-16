@@ -50,6 +50,8 @@ struct mbt_torrent_config {
 	struct mbt_webseed_policy webseed;
 	int no_upload;                     /* send no pieces to peers */
 	int seed;                          /* the data is whole; see mbt_add_torrent_cfg */
+	const void *resume;                /* from mbt_torrent_resume_data; copied */
+	size_t resume_len;
 };
 
 /* Torrent events reported to session */
@@ -130,6 +132,12 @@ MBT_API int mbt_torrent_error(struct mbt_torrent *t);
 MBT_API uint32_t mbt_torrent_piece_count(struct mbt_torrent *t);
 MBT_API uint32_t mbt_torrent_piece_length(struct mbt_torrent *t);
 MBT_API uint32_t mbt_torrent_have_count(struct mbt_torrent *t);
+/*
+ * The have bits and a stamp of each file, to skip the verify at the next
+ * start. *out is malloc'd. -EAGAIN while a verify or move runs, -ENOTSUP if
+ * the storage has no stamp op.
+ */
+MBT_API int mbt_torrent_resume_data(struct mbt_torrent *t, void **out, size_t *len);
 /* Send no pieces to peers. The torrent stays in the swarm and can download. */
 MBT_API void mbt_torrent_set_no_upload(struct mbt_torrent *t, int on);
 

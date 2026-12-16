@@ -46,6 +46,7 @@
 #define TORRENT_FILE_MAX (64 * 1024 * 1024)
 
 static int session_state_restore_cb(const struct mbt_state_entry *e, void *arg);
+static void session_save(struct mbt_session *s, struct mbt_torrent *t);
 
 /* --- Torrent list entry --- */
 
@@ -85,6 +86,8 @@ struct session_torrent {
 	struct mbt_backoff announce_backoff;
 	int completed_announced; /* sent event=completed to tracker */
 	int emergency_reannounce; /* fired one early reannounce due to dry peerdb */
+	uint64_t last_save;      /* usec of the last state save */
+	int save_pending;        /* a piece came after the last state save */
 	STAILQ_ENTRY(session_torrent) next;
 };
 
@@ -1620,6 +1623,8 @@ mbt_session_free(struct mbt_session *s)
 		s->announce_pump = NULL;
 	}
 	while ((st = STAILQ_FIRST(&s->torrents))) {
+		if (st->save_pending)
+			session_save(s, st->torrent);
 		STAILQ_REMOVE_HEAD(&s->torrents, next);
 		session_dht_unqueue(s, st);
 		mbt_torrent_free(st->torrent);
@@ -2723,8 +2728,10 @@ session_state_restore_cb(const struct mbt_state_entry *e, void *arg)
 		return 0;
 	struct mbt_storage *own = e->data_dir ? mbt_storage_file_new(e->data_dir) : NULL;
 	struct mbt_add_torrent_cfg cfg = {
-		.data_dir = e->data_dir,
-		.storage  = own,
+		.data_dir   = e->data_dir,
+		.storage    = own,
+		.resume     = e->resume,
+		.resume_len = e->resume_len,
 	};
 	struct mbt_torrent *t = NULL;
 	int rv = mbt_session_add_torrent_buf(s, e->metadata, e->metadata_len, &cfg, &t);
@@ -2746,23 +2753,51 @@ session_state_restore_cb(const struct mbt_state_entry *e, void *arg)
 	return 0; /* continue enumeration even on error */
 }
 
+#define SAVE_GAP_USEC 1000000ULL
+
+static void
+session_save(struct mbt_session *s, struct mbt_torrent *t)
+{
+	struct session_torrent *st = session_find(s, mbt_torrent_infohash(t));
+
+	if (!s->state_ops || !s->state_ops->save)
+		return;
+	s->state_ops->save(s->state_ctx, t);
+	if (st) {
+		st->last_save = session_now_usec();
+		st->save_pending = 0;
+	}
+}
+
 static void
 session_on_complete(struct mbt_torrent *t, void *arg)
 {
 	struct mbt_session *s = arg;
-	if (s->state_ops && s->state_ops->save)
-		s->state_ops->save(s->state_ctx, t);
+
+	session_save(s, t);
 	if (s->cb.on_torrent_complete)
 		s->cb.on_torrent_complete(s, t, s->cb.arg);
 }
 
+/* A save stats each file, so save at most once a second while pieces come. */
 static void
 session_on_piece_complete(struct mbt_torrent *t, uint32_t piece, void *arg)
 {
-	(void)piece;
 	struct mbt_session *s = arg;
-	if (s->state_ops && s->state_ops->save)
-		s->state_ops->save(s->state_ctx, t);
+	struct session_torrent *st = session_find(s, mbt_torrent_infohash(t));
+
+	(void)piece;
+	if (st && session_now_usec() - st->last_save < SAVE_GAP_USEC)
+		st->save_pending = 1;
+	else
+		session_save(s, t);
+}
+
+/* Save the have bits that the verify found. */
+static void
+session_on_verify_complete(struct mbt_torrent *t, void *arg)
+{
+	session_save(arg, t);
 }
 
 static void
@@ -2831,6 +2866,8 @@ mbt_session_add_infohash(struct mbt_session *s, struct mbt_infohash *ih,
 		           acfg->webseed : s->webseed,
 		.no_upload = acfg && acfg->no_upload,
 		.seed = acfg && acfg->seed,
+		.resume = acfg ? acfg->resume : NULL,
+		.resume_len = acfg ? acfg->resume_len : 0,
 	};
 
 	int rv = mbt_torrent_new(&st->torrent, &tcfg);
@@ -2845,6 +2882,7 @@ mbt_session_add_infohash(struct mbt_session *s, struct mbt_infohash *ih,
 		.on_piece_complete = session_on_piece_complete,
 		.on_error          = session_on_error,
 		.on_metadata       = session_on_metadata,
+		.on_verify_complete = session_on_verify_complete,
 	};
 	mbt_torrent_set_callbacks(st->torrent, &tcb, s);
 

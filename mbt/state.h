@@ -22,6 +22,8 @@ struct mbt_state_entry {
 	int         tracker_count;
 	const char *const *webseeds;
 	int         webseed_count;
+	const void *resume;        /* mbt_torrent_resume_data; NULL for none */
+	size_t      resume_len;
 };
 
 /*

@@ -20,6 +20,13 @@ struct mbt_storage_handle;
  * remove, exists, sync, mark and read_only are optional. See mbt_storage(3).
  * mbt_torrent_move_storage needs remove.
  */
+/* Size and change time of a file, to tell if it changed while it was closed. */
+struct mbt_file_stamp {
+	uint64_t size;
+	int64_t mtime_sec;
+	int64_t mtime_nsec;
+};
+
 struct mbt_storage_ops {
 	int (*open)(void *ctx, struct mbt_torrent *t, struct mbt_storage_handle **out);
 	int (*write_piece)(struct mbt_storage_handle *h, uint32_t index,
@@ -34,6 +41,9 @@ struct mbt_storage_ops {
 	int (*sync)(struct mbt_storage_handle *h);      /* make writes durable */
 	int (*mark)(void *ctx, struct mbt_torrent *t, int on); /* move in progress */
 	int (*read_only)(struct mbt_storage_handle *h); /* 1: never request pieces */
+	/* Stamp of file idx of the torrent. Optional: without it no have bitmap
+	 * is saved, and each start hashes all pieces. */
+	int (*stamp)(struct mbt_storage_handle *h, int idx, struct mbt_file_stamp *out);
 };
 
 /* A storage holds any number of torrents, if the backend allows it. */

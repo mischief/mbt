@@ -26,6 +26,7 @@
 .Nm mbt_torrent_piece_count ,
 .Nm mbt_torrent_piece_length ,
 .Nm mbt_torrent_have_count ,
+.Nm mbt_torrent_resume_data ,
 .Nm mbt_torrent_bytes_downloaded ,
 .Nm mbt_torrent_bytes_by_source ,
 .Nm mbt_torrent_peer_count ,
@@ -91,6 +92,8 @@
 .Fn mbt_torrent_piece_length "struct mbt_torrent *t"
 .Ft uint32_t
 .Fn mbt_torrent_have_count "struct mbt_torrent *t"
+.Ft int
+.Fn mbt_torrent_resume_data "struct mbt_torrent *t" "void **out" "size_t *len"
 .Ft uint64_t
 .Fn mbt_torrent_bytes_downloaded "struct mbt_torrent *t"
 .Ft void
@@ -152,6 +155,28 @@ creates a torrent with explicit configuration;
 specifies the event loop, infohash, peer ID, storage backend, picker, and timers.
 .Fn mbt_torrent_free
 destroys it and all associated resources.
+.Ss Resume data
+.Fn mbt_torrent_resume_data
+gives the pieces that the torrent has, and the size and modification time of
+each file, as a buffer that the caller frees.
+Give it back in the
+.Fa resume
+and
+.Fa resume_len
+fields of the config at the next start.
+If each file still has the same size and modification time, the torrent takes
+those pieces with no verify.
+Otherwise it hashes all pieces, as with no resume data.
+.Pp
+It returns
+.Er EAGAIN
+while a verify or a storage move runs, and
+.Er ENOTSUP
+if the storage has no
+.Fa stamp
+operation.
+.Xr mbt_state 3
+saves it for a session.
 .Ss Life cycle
 .Fn mbt_torrent_set_metadata
 imports the info dict (from a

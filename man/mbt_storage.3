@@ -116,6 +116,18 @@ in the data directory.
 .Fa read_only
 returns 1 if the storage takes no writes.
 The torrent then requests no pieces, and logs the pieces that fail its verify.
+.Pp
+.Fa stamp
+fills a
+.Vt struct mbt_file_stamp
+with the size and modification time of file
+.Fa idx
+of the torrent.
+It is optional.
+Without it,
+.Xr mbt_torrent_resume_data 3
+gives no data, and each start hashes all pieces.
+File and descriptor storage have it.
 .Sh FILE STORAGE
 .Fn mbt_storage_file_new
 makes a storage for files under

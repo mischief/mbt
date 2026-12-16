@@ -36,6 +36,8 @@ struct mbt_add_torrent_cfg {
 	/* Session DHT lookups and announces for it: 0 = session default, 1 = on,
 	 * -1 = off. Off leaves mbt_session_dht for the caller to use. */
 	int dht;
+	const void *resume;         /* from mbt_torrent_resume_data; copied */
+	size_t resume_len;
 };
 
 /* MSE/PE policy for peer connections. */

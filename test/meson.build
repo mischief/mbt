@@ -312,3 +312,5 @@ test('version', version_test)
 # A real torrent with a raw peer on a socketpair (see torrent_wire_test.c).
 torrent_wire_test = executable('torrent_wire_test', 'torrent_wire_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('torrent_wire', torrent_wire_test, timeout: 30)
+resume_have_test = executable('resume_have_test', 'resume_have_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('resume_have', resume_have_test, timeout: 30)
