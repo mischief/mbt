@@ -349,6 +349,20 @@ wait_complete(struct mbt_torrent *t, int steps)
 	return mbt_torrent_complete(t);
 }
 
+/* Step until the first web seed has failed once. */
+static int
+wait_failure(struct mbt_torrent *t)
+{
+	for (int i = 0; i < WAIT_STEPS; i++) {
+		if (mbt_torrent_webseed_failures(t, 0) > 0 || mbt_torrent_webseed_error(t, 0))
+			return 1;
+		mbt_ev_step(ev, 10);
+	}
+	fprintf(stderr, "no failure: %u, %s\n", mbt_torrent_webseed_failures(t, 0),
+	        mbt_torrent_webseed_error(t, 0));
+	return 0;
+}
+
 static void
 add_url(struct run *r, const char *path)
 {
@@ -383,8 +397,7 @@ test_bad_then_good(const char *bad)
 
 	run_start(&r, enc, enc_len, &one_piece);
 	add_url(&r, bad);
-	for (int i = 0; i < 100; i++)
-		mbt_ev_step(ev, 10);
+	assert(wait_failure(r.t));
 	assert(mbt_torrent_have_count(r.t) == 0);
 	assert(mbt_torrent_error(r.t) == 0);
 	add_url(&r, "/good/");
@@ -417,8 +430,7 @@ test_multi_bad_url(void)
 
 	run_start(&r, menc, menc_len, &now_policy);
 	add_url(&r, "/multi/m");
-	for (int i = 0; i < 100; i++)
-		mbt_ev_step(ev, 10);
+	assert(wait_failure(r.t));
 	assert(mbt_torrent_have_count(r.t) == 0);
 	assert((e = mbt_torrent_webseed_error(r.t, 0)) != NULL && strstr(e, "bad URL"));
 	run_end(&r);

@@ -13,7 +13,7 @@
 #include "mbt/tracker_server.h"
 
 #define MAX_SWARMS 4200          /* above the default limit */
-#define NUM_SWARMS (MAX_SWARMS + 20)
+#define NUM_SWARMS (MAX_SWARMS + 2)  /* each refused one waits out its reply */
 #define PEERS_PER_TORRENT 200
 #define PEERS_TRIED 250
 #define INTERVAL 777
@@ -127,7 +127,7 @@ main(void)
 
 	/* Silent peers go, and the counts reach zero. */
 	mbt_tracker_store_set_expire(st, 1);
-	sleep(3);
+	sleep(2);                       /* age 2 > 1 in whole seconds */
 	mbt_tracker_store_gc(st);
 	stats_are(st, 0, 0, 0);
 
