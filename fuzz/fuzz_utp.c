@@ -152,7 +152,7 @@ run(const uint8_t *in, size_t len)
 	struct mbt_utp_ctx *ctx = NULL;
 	size_t off = 1;
 
-	if (len < 1 || mbt_utp_ctx_new_mux(&ctx, ev, mux, on_accept, NULL) < 0)
+	if (len < 1 || mbt_utp_ctx_new_mux(&ctx, &(struct mbt_utp_config){.ev = ev, .accept_cb = on_accept}, mux) < 0)
 		return;
 	mbt_utp_ctx_set_tx_hook(ctx, drop_tx, NULL);
 	if (in[0] & 1) {

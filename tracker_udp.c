@@ -42,11 +42,10 @@ enum {
 /*
  * UDP can lose a packet: send each request up to UDP_SENDS times, and wait
  * twice as long after each send. A connect or announce fails after
- * UDP_TIMEOUT_USEC in all.
+ * udp_timeout in all.
  */
-#define UDP_RESEND_USEC (5 * 1000000ULL)
+#define UDP_RESEND_USEC (5 * 1000000ULL)	/* default */
 #define UDP_SENDS 3
-#define UDP_TIMEOUT_USEC (UDP_RESEND_USEC * ((1u << UDP_SENDS) - 1))
 
 enum udp_state {
 	STATE_WAIT_CONNECT,       /* another announce to the same tracker connects */
@@ -182,8 +181,21 @@ udp_conn_id_put(struct mbt_tracker_group *g, const struct sockaddr_storage *addr
 }
 
 /* A connect is in flight to addr: later announces wait for its ID. */
+static uint64_t
+udp_resend(const struct udp_tracker *ut)
+{
+	return ut->req.resend_ms ? (uint64_t)ut->req.resend_ms * 1000 : UDP_RESEND_USEC;
+}
+
+static uint64_t
+udp_timeout(const struct udp_tracker *ut)
+{
+	return udp_resend(ut) * ((1u << UDP_SENDS) - 1);
+}
+
 static void
-udp_conn_id_pending(struct mbt_tracker_group *g, const struct sockaddr_storage *addr)
+udp_conn_id_pending(struct mbt_tracker_group *g, const struct sockaddr_storage *addr,
+                    uint64_t timeout)
 {
 	struct udp_conn_id *c = calloc(1, sizeof(*c));
 
@@ -191,7 +203,7 @@ udp_conn_id_pending(struct mbt_tracker_group *g, const struct sockaddr_storage *
 		return;
 	c->addr = *addr;
 	c->pending = true;
-	c->expires = udp_now_usec() + UDP_TIMEOUT_USEC;
+	c->expires = udp_now_usec() + timeout;
 	TAILQ_INSERT_TAIL(&g->conn_ids, c, entries);
 }
 
@@ -352,9 +364,9 @@ static void
 udp_arm(struct udp_tracker *ut)
 {
 	if (ut->state == STATE_WAIT_CONNECT)
-		mbt_ev_timer_mod(ut->timer, UDP_TIMEOUT_USEC);
+		mbt_ev_timer_mod(ut->timer, udp_timeout(ut));
 	else
-		mbt_ev_timer_mod(ut->timer, UDP_RESEND_USEC << (ut->sends - 1));
+		mbt_ev_timer_mod(ut->timer, udp_resend(ut) << (ut->sends - 1));
 }
 
 /* again: send the same request, with the same transaction ID. */
@@ -703,7 +715,7 @@ udp_start(struct udp_announce_ctx *ctx, struct sockaddr_storage *addr, socklen_t
 	else
 		((struct sockaddr_in *)&ut->addr)->sin_port = htons(ctx->port);
 
-	rv = mbt_ev_timer_new(ut->ev, &ut->timer, UDP_TIMEOUT_USEC, udp_on_timeout, ut);
+	rv = mbt_ev_timer_new(ut->ev, &ut->timer, udp_timeout(ut), udp_on_timeout, ut);
 	if (rv < 0)
 		goto fail;
 
@@ -719,7 +731,7 @@ udp_start(struct udp_announce_ctx *ctx, struct sockaddr_storage *addr, socklen_t
 	} else {
 		rv = udp_send_connect(ut, false);
 		if (rv == 0)
-			udp_conn_id_pending(ut->group, &ut->addr);
+			udp_conn_id_pending(ut->group, &ut->addr, udp_timeout(ut));
 	}
 	if (rv < 0)
 		goto fail;
@@ -762,6 +774,8 @@ mbt_tracker_udp_announce(const char *url, struct mbt_tracker_request *req)
 	uint16_t port;
 	int rv;
 
+	if (req->resend_ms < 0 || req->resend_ms > 60000)
+		return -EINVAL;
 	rv = parse_udp_url(url, host, sizeof(host), &port);
 	if (rv < 0)
 		return rv;

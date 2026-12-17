@@ -209,7 +209,7 @@ int main(int argc, char *argv[])
 		struct mbt_session_config cfg = {
 			.ev = ev, .default_storage = mbt_storage_memory_storage(smem[i]), .listen_port = 0,
 			.max_peers = num_leechers + num_seeders,
-			.timers = { .tracker_interval = 2, .request_timeout = 2, .choke_interval = choke_interval }, .utp_window_pkts = utp_window,
+			.timers = { .tracker_interval = 2, .request_timeout = 2, .choke_interval = choke_interval }, .utp = {.window_pkts = utp_window},
 			.disable_tcp = disable_tcp,
 			.disable_utp = disable_utp,
 		};
@@ -237,7 +237,7 @@ int main(int argc, char *argv[])
 		lmem[i] = mbt_storage_memory_new();
 		struct mbt_session_config cfg = {
 			.ev = ev, .default_storage = mbt_storage_memory_storage(lmem[i]), .listen_port = 0,
-			.timers = { .tracker_interval = 2, .request_timeout = 2, .choke_interval = choke_interval }, .utp_window_pkts = utp_window,
+			.timers = { .tracker_interval = 2, .request_timeout = 2, .choke_interval = choke_interval }, .utp = {.window_pkts = utp_window},
 			.disable_tcp = disable_tcp,
 			.disable_utp = disable_utp,
 		};

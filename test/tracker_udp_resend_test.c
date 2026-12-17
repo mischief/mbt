@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "mbt/endian.h"
@@ -118,11 +119,17 @@ main(void)
 	    "0123456789abcdef0123456789abcdef01234567") == 0);
 
 	struct mbt_tracker_request req = {.ev = ev, .ih = ih, .peer_id = peer_id,
-	    .listen_port = 6881, .left = 1, .peer_cb = on_peer, .done_cb = on_done};
+	    .listen_port = 6881, .left = 1, .peer_cb = on_peer, .done_cb = on_done,
+	    .resend_ms = -1};
 
+	assert(mbt_tracker_udp_announce(url, &req) == -EINVAL);
+	/* Each lost send waits resend_ms, not the default 5 s. */
+	req.resend_ms = 200;
+	time_t start = time(NULL);
 	assert(mbt_tracker_udp_announce(url, &req) == 0);
 	for (int i = 0; i < 2000 && !done; i++)
 		mbt_ev_step(ev, 10);
+	assert(time(NULL) - start <= 3);
 	printf("connects %d, announces %d, done %d, err %d, peers %d\n",
 	       connects, announces, done, done_err, peers);
 	assert(done && done_err == 0 && peers == 1);

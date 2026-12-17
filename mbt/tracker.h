@@ -32,6 +32,9 @@ struct mbt_tracker_request {
 	mbt_tracker_done_cb done_cb;
 	void *arg;
 	struct mbt_tracker_group *group; /* may be NULL; see mbt_tracker_group_new */
+	/* UDP: wait this long for a reply before the first resend, then twice
+	 * as long each time. Three sends in all. Default 5000. */
+	int resend_ms;
 };
 
 /*

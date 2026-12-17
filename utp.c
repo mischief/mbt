@@ -103,7 +103,7 @@ _Static_assert(UTP_MAX_RECV_PAYLOAD <= UINT16_MAX,
  * the RTO backoff this is a few seconds before we give up. */
 #define UTP_SYN_MAX_RETRANSMITS 4
 /* A connected peer that acks nothing for this long is gone. */
-#define UTP_STALL_TIMEOUT_US (10 * 1000000ULL)
+#define UTP_STALL_TIMEOUT_US (10 * 1000000ULL)	/* default */
 /*
  * Initial congestion window. One packet (the old value) means the pipe cannot
  * fill enough to get ack feedback flowing under any delay/reorder, and
@@ -270,6 +270,7 @@ struct mbt_utp_ctx {
 	int                 owns_mux;  /* free mux in ctx_free if we created it */
 
 	uint32_t          window_pkts;   /* resolved window for sockets on this ctx */
+	uint64_t          stall_timeout_us;
 
 	/* Cached monotonic time (us) for the current inbound datagram. The
 	 * clocksource can be slow (e.g. HPET), and processing one datagram used
@@ -1304,7 +1305,7 @@ utp_rto_cb(struct mbt_ev_timer *t, void *arg)
 	}
 
 	if (s->state == UTP_CS_CONNECTED && s->send_una != s->seq_nr &&
-	    s->ctx->now_us - s->stall_since >= UTP_STALL_TIMEOUT_US) {
+	    s->ctx->now_us - s->stall_since >= s->ctx->stall_timeout_us) {
 		/* The owner keeps the conn until it calls free. */
 		s->state = UTP_CS_DESTROY;
 		s->in_rto_event = 1;
@@ -1672,16 +1673,18 @@ utp_mux_handler(const void *buf, size_t len,
 /* ---- public API ---- */
 
 int
-mbt_utp_ctx_new(struct mbt_utp_ctx **out, struct mbt_ev *ev,
-                uint16_t port,
-                mbt_utp_accept_cb accept_cb, void *accept_arg)
+mbt_utp_ctx_new(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg)
 {
 	/* Standalone: own a private mux on this port. */
 	struct mbt_udp_mux *mux;
-	int rv = mbt_udp_mux_new(&mux, ev, port);
+	int rv;
+
+	if (!cfg || !cfg->ev)
+		return -EINVAL;
+	rv = mbt_udp_mux_new(&mux, cfg->ev, cfg->port);
 	if (rv < 0)
 		return rv;
-	rv = mbt_utp_ctx_new_mux(out, ev, mux, accept_cb, accept_arg);
+	rv = mbt_utp_ctx_new_mux(out, cfg, mux);
 	if (rv < 0) {
 		mbt_udp_mux_free(mux);
 		return rv;
@@ -1691,19 +1694,26 @@ mbt_utp_ctx_new(struct mbt_utp_ctx **out, struct mbt_ev *ev,
 }
 
 int
-mbt_utp_ctx_new_mux(struct mbt_utp_ctx **out, struct mbt_ev *ev,
-                    struct mbt_udp_mux *mux,
-                    mbt_utp_accept_cb accept_cb, void *accept_arg)
+mbt_utp_ctx_new_mux(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg,
+                    struct mbt_udp_mux *mux)
 {
-	(void)ev;
-	struct mbt_utp_ctx *ctx = calloc(1, sizeof(*ctx));
-	if (!ctx) return -ENOMEM;
+	struct mbt_utp_ctx *ctx;
 
-	ctx->ev         = ev;
+	if (cfg->stall_timeout_ms < 0 ||
+	    (cfg->window_pkts != 0 && (cfg->window_pkts < 8 || cfg->window_pkts > 1024)))
+		return -EINVAL;
+	if ((ctx = calloc(1, sizeof(*ctx))) == NULL)
+		return -ENOMEM;
+
+	ctx->ev         = cfg->ev;
 	ctx->mux        = mux;
 	ctx->owns_mux   = 0;
-	ctx->accept_cb  = accept_cb;
-	ctx->accept_arg = accept_arg;
+	ctx->accept_cb  = cfg->accept_cb;
+	ctx->accept_arg = cfg->accept_arg;
+	/* utp_resolve_window rounds it when each socket is made. */
+	ctx->window_pkts = cfg->window_pkts;
+	ctx->stall_timeout_us = cfg->stall_timeout_ms ?
+	    (uint64_t)cfg->stall_timeout_ms * 1000 : UTP_STALL_TIMEOUT_US;
 
 	mbt_udp_mux_set_utp(mux, utp_mux_handler, ctx);
 
@@ -1757,14 +1767,6 @@ mbt_utp_ctx_set_tx_hook(struct mbt_utp_ctx *ctx,
 {
 	ctx->tx_hook     = hook;
 	ctx->tx_hook_arg = arg;
-}
-
-void
-mbt_utp_ctx_set_window(struct mbt_utp_ctx *ctx, uint32_t pkts)
-{
-	/* Stored raw; utp_resolve_window clamps to [MIN,MAX] and rounds to a
-	 * power of two when each socket is created. 0 == library default. */
-	ctx->window_pkts = pkts;
 }
 
 int

@@ -130,9 +130,9 @@ main(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);

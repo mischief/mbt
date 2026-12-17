@@ -147,7 +147,7 @@ wire_open(struct wire *w, uint16_t syn_seq)
 	memset(w, 0, sizeof(*w));
 	rv = mbt_ev_new_default(&w->ev);
 	CHECK(rv == 0, "ev_new");
-	rv = mbt_utp_ctx_new(&w->ctx, w->ev, 0, accept_cb, w);
+	rv = mbt_utp_ctx_new(&w->ctx, &(struct mbt_utp_config){.ev = w->ev, .accept_cb = accept_cb, .accept_arg = w});
 	CHECK(rv == 0, "utp_ctx_new");
 	port = mbt_utp_ctx_port(w->ctx);
 

@@ -1025,7 +1025,8 @@ l_session(lua_State *L)
 	cfg.max_pipeline = (int)opt_int(L, 1, "max_pipeline", 0);
 	cfg.upload_rate = (uint64_t)opt_int(L, 1, "upload_rate", 0);
 	cfg.download_rate = (uint64_t)opt_int(L, 1, "download_rate", 0);
-	cfg.utp_window_pkts = (uint32_t)opt_int(L, 1, "utp_window_pkts", 0);
+	cfg.utp.window_pkts = (uint32_t)opt_int(L, 1, "utp_window_pkts", 0);
+	cfg.utp.stall_timeout_ms = (int)opt_int(L, 1, "utp_stall_timeout_ms", 0);
 	cfg.encryption = opt_encryption(L, 1);
 	cfg.mbt_lsd_announce = opt_bool(L, 1, "lsd", false);
 	cfg.enable_pcp = opt_bool(L, 1, "pcp", false);

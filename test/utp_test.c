@@ -19,6 +19,7 @@
 #include <arpa/inet.h>
 
 #include "mbt/event.h"
+#include "mbt/session.h"
 #include "mbt/utp.h"
 #include "mbt/conn.h"
 
@@ -202,12 +203,12 @@ test_basic(void)
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
 
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, basic_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = basic_server_accept});
 	assert(rv == 0);
 	uint16_t server_port = mbt_utp_ctx_port(server_ctx);
 	assert(server_port != 0);
 
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 	uint16_t client_port = mbt_utp_ctx_port(client_ctx);
 	(void)client_port;
@@ -315,9 +316,9 @@ test_large(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, large_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = large_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -404,9 +405,9 @@ test_duplicate(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, dup_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = dup_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -509,9 +510,9 @@ test_loss(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, loss_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = loss_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -602,9 +603,9 @@ test_out_of_order(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, ooo_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = ooo_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -705,9 +706,9 @@ test_fin(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, fin_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = fin_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -850,9 +851,9 @@ test_flow_control(void)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, fc_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = fc_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -893,9 +894,38 @@ test_flow_control(void)
 
 /* ---- main ---- */
 
+/* A bad config fails, in the ctx and in the session. */
+static void
+test_config(void)
+{
+	struct mbt_utp_ctx *ctx = NULL;
+	struct mbt_session *s = NULL;
+	struct mbt_ev *ev;
+	struct mbt_utp_config bad[] = {
+		{.window_pkts = 7}, {.window_pkts = 1025}, {.stall_timeout_ms = -1},
+	};
+
+	assert(mbt_ev_new_default(&ev) == 0);
+	assert(mbt_utp_ctx_new(&ctx, NULL) == -EINVAL);
+	assert(mbt_utp_ctx_new(&ctx, &(struct mbt_utp_config){0}) == -EINVAL);
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		struct mbt_session_config scfg = {.ev = ev, .utp = bad[i]};
+
+		bad[i].ev = ev;
+		assert(mbt_utp_ctx_new(&ctx, &bad[i]) == -EINVAL);
+		assert(mbt_session_new(&s, &scfg) == -EINVAL);
+	}
+	bad[0].window_pkts = 8;
+	assert(mbt_utp_ctx_new(&ctx, &bad[0]) == 0);
+	mbt_utp_ctx_free(ctx);
+	mbt_ev_destroy(ev);
+	printf("PASS config\n");
+}
+
 int
 main(void)
 {
+	test_config();
 	test_basic();
 	test_large();
 	test_duplicate();

@@ -444,6 +444,28 @@ them.
 .Fa dht_no_torrents
 is set in
 .Vt struct mbt_session_config .
+.Pp
+The
+.Fa utp
+field of
+.Vt struct mbt_session_config
+is a
+.Vt struct mbt_utp_config .
+The session sets its
+.Fa ev ,
+.Fa port
+and
+.Fa accept_cb .
+.Fa window_pkts
+is the in-flight window of each uTP socket, from 8 to 1024 packets; 0 for the
+default of 32.
+.Fa stall_timeout_ms
+ends a socket that gets no ack progress for that long; 0 for the default of
+10000.
+.Fn mbt_session_new
+fails with
+.Er EINVAL
+for a value out of range.
 With the session lookups off, the caller can still use the node from
 .Fn mbt_session_dht .
 .Sh TIMERS

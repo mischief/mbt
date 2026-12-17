@@ -371,7 +371,7 @@ main(int argc, char *argv[])
 	if (max_peers)
 		cfg.max_peers = max_peers;
 	if (utp_window)
-		cfg.utp_window_pkts = utp_window;
+		cfg.utp.window_pkts = utp_window;
 
 	cfg.dht_no_bootstrap = boot_host != NULL;
 	rv = mbt_session_new(&session, &cfg);

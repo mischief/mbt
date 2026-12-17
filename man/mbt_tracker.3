@@ -65,6 +65,12 @@ A callback invoked for each peer returned by the tracker.
 .It .Vt done_cb
 A callback invoked when the announcement completes or fails.
 .El
+.Bl -tag -width 12
+.It .Vt resend_ms
+UDP only: the wait for a reply before the first resend, from 1 to 60000
+milliseconds; 0 for the default of 5000.
+Each next wait is twice as long, and a request is sent three times in all.
+.El
 .Sh FUNCTIONS
 The following functions perform the announcements:
 .Bl -tag -width 12

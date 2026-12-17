@@ -30,9 +30,18 @@ typedef void (*mbt_utp_accept_cb)(struct mbt_utp_ctx *ctx,
  * for demultiplexing incoming UDP datagrams: packets whose first byte is 'd'
  * go to DHT, everything else goes to mbt_utp_recv().
  */
-MBT_API int mbt_utp_ctx_new(struct mbt_utp_ctx **out, struct mbt_ev *ev,
-                              uint16_t port,
-                              mbt_utp_accept_cb accept_cb, void *accept_arg);
+struct mbt_utp_config {
+	struct mbt_ev *ev;
+	uint16_t port;              /* 0 = bind a free port */
+	mbt_utp_accept_cb accept_cb;
+	void *accept_arg;
+	/* In-flight window in packets: 8 to 1024, rounded up to a power of two;
+	 * default 32. It sets the memory and the top speed of each socket. */
+	uint32_t window_pkts;
+	int stall_timeout_ms;       /* no ack progress for this long ends a socket; default 10000 */
+};
+
+MBT_API int mbt_utp_ctx_new(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg);
 
 MBT_API void mbt_utp_ctx_free(struct mbt_utp_ctx *ctx);
 
@@ -88,13 +97,5 @@ MBT_API void mbt_utp_ctx_set_tx_hook(struct mbt_utp_ctx *ctx,
 struct mbt_session;
 MBT_API struct mbt_utp_ctx *mbt_session_utp_ctx(struct mbt_session *s);
 
-/*
- * Set the in-flight window (in packets) for sockets created on this ctx. 0
- * means library default. The value is clamped to [UTP_WINDOW_MIN,
- * UTP_WINDOW_MAX] and rounded up to a power of two per socket. The window sizes
- * the send/recv queues, SACK width and advertised window, so it is the single
- * memory-vs-throughput knob. Set before sockets are created.
- */
-MBT_API void mbt_utp_ctx_set_window(struct mbt_utp_ctx *ctx, uint32_t pkts);
 
 #endif

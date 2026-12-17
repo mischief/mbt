@@ -15,9 +15,10 @@
  * mbt_utp_ctx_new and mbt_dht_new make their own private mux. */
 struct mbt_ev;
 struct mbt_udp_mux;
-int mbt_utp_ctx_new_mux(struct mbt_utp_ctx **out, struct mbt_ev *ev,
-                        struct mbt_udp_mux *mux,
-                        mbt_utp_accept_cb accept_cb, void *accept_arg);
+struct mbt_utp_config;
+/* cfg->port is not used. */
+int mbt_utp_ctx_new_mux(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg,
+                        struct mbt_udp_mux *mux);
 struct mbt_dht_config;
 int mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg,
                     struct mbt_udp_mux *mux);

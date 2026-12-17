@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -60,6 +61,7 @@ struct rx_fault {
 	int drop_seq;
 	int drop_seq_times;
 	int drop_all;              /* drop every DATA packet */
+	int stall_ms;              /* the client's stall timeout; 0 = default */
 
 	/* deep reorder: hold up to `deep` DATA datagrams, then release reversed
 	 * via a 0ms timer. delivering reversed within each batch produces deep
@@ -241,9 +243,10 @@ run_oneway(const char *name, struct rx_fault *fault)
 	assert(rv == 0);
 
 	struct mbt_utp_ctx *server_ctx = NULL, *client_ctx = NULL;
-	rv = mbt_utp_ctx_new(&server_ctx, g_ev, 0, ow_server_accept, NULL);
+	rv = mbt_utp_ctx_new(&server_ctx, &(struct mbt_utp_config){.ev = g_ev, .accept_cb = ow_server_accept});
 	assert(rv == 0);
-	rv = mbt_utp_ctx_new(&client_ctx, g_ev, 0, NULL, NULL);
+	rv = mbt_utp_ctx_new(&client_ctx, &(struct mbt_utp_config){.ev = g_ev,
+	    .stall_timeout_ms = fault->stall_ms});
 	assert(rv == 0);
 
 	uint16_t sp = mbt_utp_ctx_port(server_ctx);
@@ -264,7 +267,11 @@ run_oneway(const char *name, struct rx_fault *fault)
 	struct mbt_ev_timer *to = NULL;
 	mbt_ev_timer_new(g_ev, &to, 30000000, timeout_cb, NULL);
 
+	time_t start = time(NULL);
 	mbt_ev_run(g_ev);
+	/* The stall timeout of the config ends the socket, not the default. */
+	if (fault->stall_ms)
+		assert(time(NULL) - start <= 2 + fault->stall_ms / 1000);
 	mbt_ev_timer_free(to);
 	if (fault->flush_timer) mbt_ev_timer_free(fault->flush_timer);
 
@@ -317,6 +324,7 @@ test_dead_peer(void)
 	struct rx_fault f = {0};
 
 	f.drop_all = 1;
+	f.stall_ms = 500;
 	ow_total = 300;
 	ow_client_err = 0;
 	run_oneway("dead_peer", &f);
