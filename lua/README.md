@@ -286,7 +286,7 @@ A torrent value holds the infohash. Two values for one torrent compare equal.
 
 ## DHT
 
-`mbt.dht{port = 0, id = hex, verify = fn, peer_ttl = 7200, max_stored = 64,
+`mbt.dht{port = 0, id = hex, verify = fn, peer_ttl_ms = 7200000, max_stored = 64,
 max_items = 64, send_rate = 50, node_timeout_ms = 2000, query_timeout_ms = 5000,
 state = s}` makes a DHT node on
 its own, with no session. `port` 0 binds a free port. `id` is 40 hex digits,

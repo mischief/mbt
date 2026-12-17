@@ -101,8 +101,8 @@ A node keeps 8 peers for each, and the oldest give way.
 .Fa max_items
 sets how many BEP 44 items it stores, by default 64.
 When full, the oldest item gives way.
-.Fa peer_ttl
-sets how long an announce lasts, by default 7200 seconds.
+.Fa peer_ttl_ms
+sets how long an announce lasts, by default 7200000 milliseconds.
 Announce again each hour.
 .Fa send_rate
 limits queries per second, by default 50.

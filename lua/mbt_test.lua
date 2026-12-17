@@ -562,7 +562,7 @@ do
 		assert(got == nil)
 
 		-- the peer store: one entry per address, newest kept, and it expires
-		local store = assert(mbt.dht{peer_ttl = 1})
+		local store = assert(mbt.dht{peer_ttl_ms = 500})
 		local function announce(hash, peer_port)
 			local g = assert(b:query("127.0.0.1", store:port(), "get_peers", {info_hash = hash}))
 			r = assert(b:query("127.0.0.1", store:port(), "announce_peer",
@@ -593,7 +593,7 @@ do
 			announce(string.format("%020d", i), 6000)
 		end
 		assert(#values(string.format("%020d", 65)) == 1)
-		mbt.sleep(2100)
+		mbt.sleep(700)
 		assert(#values(string.format("%020d", 65)) == 0)
 		assert(assert(b:query("127.0.0.1", store:port(), "sample_infohashes",
 		    {target = hash})).r.num == 0)
@@ -606,7 +606,7 @@ do
 		end
 		r = assert(b:query("127.0.0.1", store:port(), "sample_infohashes", {target = hash}))
 		assert(r.r.num == 100 and #r.r.samples == 400)
-		mbt.sleep(1100)
+		mbt.sleep(20)
 		announce(string.format("%020d", 101), 6000)
 		assert(#values(string.format("%020d", 101)) == 1)
 		r = assert(b:query("127.0.0.1", store:port(), "sample_infohashes", {target = hash}))
@@ -616,9 +616,9 @@ do
 		-- the item store: a put keeps an item alive, and the oldest gives way
 		local shelf = assert(mbt.dht{max_items = 2})
 		local one = assert(shelf:put("one"))
-		mbt.sleep(1100)
+		mbt.sleep(20)
 		local two = assert(shelf:put("two"))
-		mbt.sleep(1100)
+		mbt.sleep(20)
 		assert(shelf:put("one") == one)
 		local three = assert(shelf:put("three"))
 		assert(shelf:get(one) and shelf:get(three) and shelf:get(two) == nil)
@@ -790,7 +790,7 @@ do
 		assert(b:bootstrap("127.0.0.1", a:port()))
 		mbt.sleep(50)
 		assert(os.execute(string.format(
-		    "(%s %s/examples/dht-crawl.lua -s 127.0.0.1:%d -o %s -p 0 -q 200 -t 2 -P;" ..
+		    "(%s %s/examples/dht-crawl.lua -s 127.0.0.1:%d -o %s -p 0 -q 200 -t 0.5 -P;" ..
 		    " echo $? > %s.tmp; mv %s.tmp %s) > %s/log 2>&1 &",
 		    arg[-1], dir, a:port(), out, status, status, status, out)))
 		while not io.open(status, "rb") do

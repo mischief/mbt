@@ -2392,7 +2392,7 @@ l_dht(lua_State *L)
 	if (!lua_isnoneornil(L, 1)) {
 		luaL_checktype(L, 1, LUA_TTABLE);
 		cfg.port = (uint16_t)opt_int(L, 1, "port", 0);
-		cfg.peer_ttl = (int)opt_int(L, 1, "peer_ttl", 0);
+		cfg.peer_ttl_ms = (int)opt_int(L, 1, "peer_ttl_ms", 0);
 		cfg.max_stored = (int)opt_int(L, 1, "max_stored", 0);
 		cfg.max_items = (int)opt_int(L, 1, "max_items", 0);
 		cfg.send_rate = (int)opt_int(L, 1, "send_rate", 0);

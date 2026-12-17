@@ -34,7 +34,7 @@ struct mbt_dht_config {
 	const uint8_t *node_id;     /* 20 bytes; NULL = from machine and port */
 	int max_stored;             /* infohashes stored, about 300 bytes each; default 64 */
 	int max_items;              /* BEP 44 items stored, up to about 1.3 KB each; default 64 */
-	int peer_ttl;               /* seconds an announce lasts; default 7200 */
+	int peer_ttl_ms;            /* how long an announce lasts; default 7200000 */
 	int send_rate;              /* queries per second; default 50 */
 	int max_lookups;            /* no effect; 0 to 256 */
 	int node_timeout_ms;        /* then a node counts as silent in a lookup; default 2000 */

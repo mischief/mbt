@@ -267,15 +267,16 @@ struct dht_query {
 };
 
 #define DHT_DEFAULT_MAX_ITEMS 64
-#define DHT_ITEM_EXPIRE 7200
+#define DHT_ITEM_EXPIRE_MS (7200 * 1000ULL)
 #define DHT_DEFAULT_MAX_STORED 64
 #define DHT_DEFAULT_SEND_RATE 50
 #define DHT_STORED_PEERS 8
-#define DHT_PEER_TTL_SEC (2 * 60 * 60)
+#define DHT_PEER_TTL_MS (2 * 60 * 60 * 1000)
+#define STORED_SWEEP_MS 100        /* the least time between sweeps of the store */
 
 /* Compact, since a node can hold thousands of these. */
 struct dht_peer {
-	time_t at;
+	uint64_t at;      /* mono_ms */
 	uint8_t family;
 	uint8_t addr[16];
 	uint16_t port;    /* network order */
@@ -297,7 +298,7 @@ struct dht_item {
 	char *salt;
 	size_t salt_len;
 	int mutable;
-	time_t stored_at;
+	uint64_t stored_at;	/* mono_ms */
 };
 
 struct mbt_dht {
@@ -316,10 +317,10 @@ struct mbt_dht {
 	struct dht_stored *stored;
 	int stored_count;
 	int stored_max;
-	int peer_ttl;              /* seconds an announce lasts */
+	uint64_t peer_ttl_ms;      /* how long an announce lasts */
 	uint64_t node_timeout_ms;  /* then a node counts as silent in a lookup */
 	uint64_t query_timeout_us; /* then a raw query fails with ETIMEDOUT */
-	time_t stored_swept;       /* last run of stored_expire */
+	uint64_t stored_swept;     /* last run of stored_expire, mono_ms */
 
 	/* Lookups, oldest first. One timer serves them all. */
 	TAILQ_HEAD(, dht_lookup) lookups[LOOKUP_QUEUES];
@@ -1482,16 +1483,16 @@ reply_add_nodes(struct mbt_dht *d, struct mbt_bew *w, const uint8_t *target, int
 static void
 stored_expire(struct mbt_dht *d)
 {
-	time_t now = time(NULL);
+	uint64_t now = mono_ms();
 
-	if (now == d->stored_swept)
+	if (d->stored_swept && now - d->stored_swept < STORED_SWEEP_MS)
 		return;
 	d->stored_swept = now;
 	for (int i = 0; i < d->stored_count; ) {
 		int kept = 0;
 
 		for (int j = 0; j < d->stored[i].peer_count; j++) {
-			if (now - d->stored[i].peers[j].at < d->peer_ttl)
+			if (now - d->stored[i].peers[j].at < d->peer_ttl_ms)
 				d->stored[i].peers[kept++] = d->stored[i].peers[j];
 		}
 		d->stored[i].peer_count = kept;
@@ -1502,10 +1503,10 @@ stored_expire(struct mbt_dht *d)
 	}
 }
 
-static time_t
+static uint64_t
 stored_newest(struct mbt_dht *d, int slot)
 {
-	time_t newest = 0;
+	uint64_t newest = 0;
 
 	for (int j = 0; j < d->stored[slot].peer_count; j++)
 		if (d->stored[slot].peers[j].at > newest)
@@ -1584,7 +1585,7 @@ stored_put(struct mbt_dht *d, const uint8_t *infohash, const struct sockaddr_sto
 					target = j;
 		}
 	}
-	packed.at = time(NULL);
+	packed.at = mono_ms();
 	d->stored[slot].peers[target] = packed;
 }
 
@@ -2102,7 +2103,7 @@ static void state_load(struct mbt_dht *d, const struct dht_state *st);
 int
 mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct mbt_udp_mux *mux)
 {
-	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl < 0 || cfg->send_rate < 0 ||
+	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl_ms < 0 || cfg->send_rate < 0 ||
 	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS ||
 	    cfg->node_timeout_ms < 0 || cfg->query_timeout_ms < 0)
 		return -EINVAL;
@@ -2126,7 +2127,7 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 
 	/* Initialize routing table with one bucket covering all IDs */
 	d->buckets = calloc(1, sizeof(struct dht_bucket));
-	d->peer_ttl = cfg->peer_ttl ? cfg->peer_ttl : DHT_PEER_TTL_SEC;
+	d->peer_ttl_ms = cfg->peer_ttl_ms ? (uint64_t)cfg->peer_ttl_ms : DHT_PEER_TTL_MS;
 	d->stored_max = cfg->max_stored ? cfg->max_stored : DHT_DEFAULT_MAX_STORED;
 	d->stored = calloc((size_t)d->stored_max, sizeof(*d->stored));
 	d->item_max = cfg->max_items ? cfg->max_items : DHT_DEFAULT_MAX_ITEMS;
@@ -2856,11 +2857,11 @@ mbt_dht_import(struct mbt_dht *d, const void *buf, size_t len)
 static struct dht_item *
 dht_item_find(struct mbt_dht *d, const uint8_t *target)
 {
-	time_t now = time(NULL);
+	uint64_t now = mono_ms();
 
 	for (int i = 0; i < d->item_count; i++)
 		if (memcmp(d->items[i].target, target, 20) == 0 &&
-		    now - d->items[i].stored_at <= DHT_ITEM_EXPIRE)
+		    now - d->items[i].stored_at <= DHT_ITEM_EXPIRE_MS)
 			return &d->items[i];
 	return NULL;
 }
@@ -2877,10 +2878,10 @@ dht_item_drop(struct mbt_dht *d, struct dht_item *it)
 static struct dht_item *
 dht_item_alloc(struct mbt_dht *d, const uint8_t *target)
 {
-	time_t now = time(NULL);
+	uint64_t now = mono_ms();
 
 	for (int i = 0; i < d->item_count; ) {
-		if (now - d->items[i].stored_at > DHT_ITEM_EXPIRE)
+		if (now - d->items[i].stored_at > DHT_ITEM_EXPIRE_MS)
 			dht_item_drop(d, &d->items[i]);
 		else
 			i++;
@@ -2959,7 +2960,7 @@ mbt_dht_put_immutable(struct mbt_dht *d, const void *v, size_t vlen,
 		it->mutable = 0;
 		it->seq = -1;
 	}
-	it->stored_at = time(NULL);
+	it->stored_at = mono_ms();
 	(void)done_cb; (void)arg;
 	return 0;
 }
@@ -3032,7 +3033,7 @@ dht_store_mutable(struct mbt_dht *d,
 		if (seq == it->seq) {
 			if (vlen != it->vlen || memcmp(v, it->v, vlen) != 0)
 				return -EEXIST;
-			it->stored_at = time(NULL);
+			it->stored_at = mono_ms();
 			return 0;
 		}
 		free(it->v);
@@ -3054,7 +3055,7 @@ dht_store_mutable(struct mbt_dht *d,
 	if (salt && salt_len > 0 && (it->salt = malloc(salt_len)) != NULL)
 		memcpy(it->salt, salt, salt_len);
 	it->salt_len = salt_len;
-	it->stored_at = time(NULL);
+	it->stored_at = mono_ms();
 	return 0;
 }
 
