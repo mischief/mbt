@@ -79,7 +79,7 @@
 ### Immediate (spec compliance, small)
 
 ### Short-term (infrastructure)
-- [x] Configurable timers (all hardcoded intervals exposed via mbt_timers struct)
+- [x] Configurable timers (all hardcoded intervals exposed via mbt_timers struct, in ms)
 - [x] NAT traversal — PCP client (RFC 6887, MAP opcode, auto-refresh)
 - [x] PCP wired into session (auto-map on startup, retry on failure, -P in mbt-get)
 - [x] PCP gateway auto-detect (Linux /proc/net/route, BSD sysctl routing table)
@@ -135,13 +135,14 @@
 - [ ] HTTP tracker server: IPv6 support (compact6, dual-stack listen)
 
 ### Tracker server scale (target: one million torrents)
-- [ ] Store: small peer arrays that grow on demand, not 200 inline slots per torrent
-- [ ] Store: hash table that grows, not 256 fixed buckets
-- [ ] Store: configurable torrent limit, not a fixed 4096
-- [ ] Store: incremental gc, a part of the table per tick
-- [ ] Store: running seeder and leecher totals for mbt_tracker_store_stats
-- [ ] Configurable announce interval, with jitter
-- [ ] HTTP server: more than 256 connections, and queue at the cap
+- [x] Store: small peer arrays that grow on demand, not 200 inline slots per torrent
+- [x] Store: hash table that grows, not 256 fixed buckets
+- [x] Store: configurable torrent limit, not a fixed 4096
+- [x] Store: incremental gc, a part of the table per tick
+- [x] Store: running seeder and leecher totals for mbt_tracker_store_stats
+- [x] Configurable announce interval (clients add the jitter)
+- [x] HTTP server: queue at the cap (the kernel holds new connections)
+- [ ] HTTP server: more than 256 connections
 - [ ] Load test: one million torrents, announce rate through `mbt-tracker`
 - [ ] Persistence: optional `-Dsqlite`, batched writes of `downloaded`, separate from live swarms
 - [ ] Measure one session with thousands of torrents
@@ -156,11 +157,18 @@
 
 ### Storage compatibility
 - [ ] Clean unsafe metadata paths like other clients, not refuse the torrent
-- [ ] `path.utf-8` and `name.utf-8`: prefer them over `path` and `name`
-- [ ] Duplicate paths inside one torrent: rename or refuse
-- [ ] File names over 255 bytes: shorten and keep the extension
-- [ ] BEP 52 v2 and SHA-256 infohash
+- [x] `path.utf-8` and `name.utf-8`: prefer them over `path` and `name`
+- [x] Duplicate paths inside one torrent: rename or refuse
+- [x] File names over 255 bytes: shorten and keep the extension
+- [x] BEP 52 v2 and SHA-256 infohash
 - [x] Move a torrent between storages
+
+### BEP 52 gaps
+- [x] v2 and hybrid torrents, merkle piece layers, hash request and reply
+- [ ] Incoming peer on the v1 infohash of a hybrid: upgrade to the v2 swarm
+- [ ] Answer hash requests for layers other than the piece layer
+- [ ] LSD: announce the v2 infohash too
+- [x] Refuse a torrent with more than 4M pieces
 
 ### Longer-term (enterprise/embedding)
 - [ ] Event + policy callback infrastructure on session/tracker configs
@@ -190,6 +198,11 @@
 - [x] Bitfield test (magnet peer resumes from disk, verifies HAVE propagation)
 - [x] Peer source test (enum values, string conversion)
 - [x] AFL fuzz targets: bencode, metainfo, LSD, DHT, magnet URI
+- [x] AFL fuzz targets: torrent info, MSE, peer wire (v1, v2, BEP 6, BEP 10, BEP 9), uTP datagrams
+- [x] AFL fuzz targets: tracker replies (HTTP, UDP), tracker server requests (UDP, HTTP)
+- [ ] AFL fuzz targets: PCP and NAT-PMP replies, resume file
+- [x] Test suite in about 8 s: ms timers and short timeouts in tests
+- [ ] Code coverage report (meson coverage)
 - [x] uTP tests over real loopback UDP (utp, utp_robust with rx-hook loss/reorder)
 - [x] Transport variants: swarm_utp_only / swarm_utp_mixed; e2e / e2e_utp / e2e_tcp
 - [x] Live interop tested against transmission (libutp) over uTP — handshake parsed
@@ -213,7 +226,8 @@
 - [x] `mbt_state_open(dir)` / `mbt_state_close()` — caller chooses path
 - [x] Per-torrent: `<infohash>.torrent` (raw info dict) + `<infohash>.resume`
 - [x] `.resume`: trackers and web seeds
-- [ ] `.resume`: have bitmap and stats
+- [x] `.resume`: have bitmap, and no verify when the files did not change
+- [ ] `.resume`: stats
 - [ ] Session-level: `session.state` (peer_id, dht node_id, ~10 DHT bootstrap nodes — NOT full routing table)
 - [x] Save through `mbt_state_ops`, after metadata and on completion
 - [x] Restore at session start, through `enumerate`
@@ -243,7 +257,10 @@
   - [x] LEDBAT congestion control (base_delay min, off_target clamp, IW10, MIN_WINDOW floor)
   - [x] Implements `mbt_conn_ops` — plugs into peer.c unchanged
   - [x] Incoming SYN → `mbt_conn` handed to session accept path
-  - [x] window_pkts is the single source of truth (queues/SACK/adv-wnd); validated session knob (cfg.utp_window_pkts)
+  - [x] window_pkts is the single source of truth (queues/SACK/adv-wnd); validated session knob (cfg.utp.window_pkts)
+  - [x] `struct mbt_utp_config`: window, stall timeout, connect timeout
+  - [x] Batched sends (UDP_SEGMENT, else sendmmsg) and GRO reads in udp_mux
+  - [x] Byte counters start 16 MiB before the 2^32 wrap, so each connection tests it
 - [x] Session: try uTP first, fall back to TCP (peerdb utp_cap); per-peer transport visible (mbt_peer_transport_name, 'u' flag in tui)
 - [ ] FIN eof_pkt wait: utp_handle_fin jumps ack_nr past gaps and signals EOF at once, so a FIN before a reordered tail truncates the stream (cosmetic for hash-checked torrents)
 - [ ] ST_RESET for unknown conn_id (politeness/interop)
@@ -270,14 +287,14 @@
 ### DHT items (BEP 44)
 - [x] Store items, serve get and put with tokens, signature check through a hook
 - [x] Lua: local store, raw queries, bencode and sha1 helpers
-- [ ] Network client: get and put through a lookup (BEP 44)
+- [x] Network client: get and put through a lookup (BEP 44)
 - [ ] BEP 46 mutable torrents, BEP 49 helpers
-- [ ] ed25519 sign and verify
+- [x] ed25519 sign and verify
 - [ ] Republish stored items
 
 ### HTTP seeding (BEP 19)
 - [x] `url-list`, range hook, whole pieces, single-file torrents (`webseed.c`, `mbt/webseed.h`)
-- [ ] Multi-file torrents
+- [x] Multi-file torrents
 - [x] Contiguous ranges in one request
 - [ ] Start at the biggest gap
 - [ ] A stalled server holds its piece until the low-speed limit, 30 seconds by default
@@ -321,7 +338,7 @@
       fairly schedule pending_sends across peers
 - [ ] Upload speed tracking per peer (rate, not just cumulative)
 - [ ] mbt-tui: DOWN/UP columns in peer list
-- [ ] Persisted bitfield for resume without full re-hash
+- [x] Persisted bitfield for resume without full re-hash
 - [x] Async verify: time-bounded timer callback (10ms/tick, 1ms yield), on_verify_progress + on_verify_complete callbacks, mbt_ev_step() on all backends
 - [x] ev_sd: timer accuracy 1µs (fixes 250ms coalescing that made verify 50× slower)
 - [ ] Async disk I/O for upload under heavy load (stretch goal)
