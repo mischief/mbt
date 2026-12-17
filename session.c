@@ -551,6 +551,12 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 			mbt_ev_timer_mod(st->reannounce_timer, 5 * 1000000ULL);
 		}
 
+		/* BEP 3: no event=completed for a torrent complete at start. */
+		if (mbt_torrent_complete(st->torrent) && !st->completed_announced &&
+		    mbt_torrent_bytes_downloaded(st->torrent) == 0 &&
+		    mbt_torrent_webseed_bytes(st->torrent) == 0)
+			st->completed_announced = 1;
+
 		/* Announce event=completed once when torrent finishes */
 		if (mbt_torrent_complete(st->torrent) && !st->completed_announced &&
 		    st->tracker_count > 0 && !st->stop_sent) {
