@@ -377,6 +377,8 @@ main(int argc, char *argv[])
 	rv = mbt_session_new(&session, &cfg);
 	if (rv < 0)
 		errx(1, "session: %s", strerror(-rv));
+	/* the session holds its own reference */
+	mbt_storage_unref(cfg.default_storage);
 
 	if (!no_lsd)
 		mbt_session_enable_lsd(session);

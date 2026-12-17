@@ -533,6 +533,8 @@ main(int argc, char *argv[])
 		.http_free = mbt_http_curl_free,
 	};
 	mbt_session_new(&session, &cfg);
+	/* the session holds its own reference */
+	mbt_storage_unref(cfg.default_storage);
 	mbt_session_enable_dht(session);
 	mbt_session_enable_lsd(session);
 
