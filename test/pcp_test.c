@@ -22,6 +22,7 @@ struct mbt_ev_timer;
 static struct mbt_ev *ev;
 static int mapping_received;
 static int server_request_count;
+static uint32_t stub_lifetime = 2; /* short, to test the refresh */
 static char got_addr[64];
 static uint16_t got_port;
 
@@ -57,8 +58,7 @@ stub_server_cb(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 
 	server_request_count++;
 
-	/* Lifetime = 2s (short for refresh testing) */
-	uint32_t lt = htonl(2);
+	uint32_t lt = htonl(stub_lifetime);
 	memcpy(resp + 4, &lt, 4);
 
 	/* Epoch time */
@@ -141,8 +141,27 @@ int main(void)
 	mbt_session_free(s);
 	server_request_count = 0;
 
-	/* Create PCP client pointing at localhost */
+	/* A reply with lifetime 0 is no mapping, and brings no new request at once. */
+	/* The stub first reads the unmap that the session sent. */
+	for (int i = 0; i < 5; i++)
+		mbt_ev_step(ev, 10);
+	stub_lifetime = 0;
+	server_request_count = 0;
+	mapping_received = 0;
 	struct mbt_pcp *pcp;
+
+	assert(mbt_pcp_new(&pcp, ev, "127.0.0.1") == 0);
+	assert(mbt_pcp_map(pcp, 6, 6881, 300, on_mapped, NULL) == 0);
+	for (int i = 0; i < 30; i++)
+		mbt_ev_step(ev, 10);
+	assert(server_request_count == 1);
+	assert(mapping_received == 0);
+	assert(mbt_pcp_external_port(pcp) == 0 && mbt_pcp_external_addr(pcp) == NULL);
+	mbt_pcp_free(pcp);
+	stub_lifetime = 2;
+	server_request_count = 0;
+
+	/* Create PCP client pointing at localhost */
 	rv = mbt_pcp_new(&pcp, ev, "127.0.0.1");
 	assert(rv == 0);
 	char gw[64];

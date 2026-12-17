@@ -161,6 +161,13 @@ pcp_recv(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 		return;
 	}
 
+	/* Lifetime 0: there is no mapping. A renewal at once would loop. */
+	if (lifetime == 0) {
+		p->external_port = 0;
+		p->external_addr[0] = '\0';
+		return;
+	}
+
 	/* Extract assigned external port and address */
 	uint16_t aport;
 	memcpy(&aport, pkt + 42, 2);
