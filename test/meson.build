@@ -323,7 +323,29 @@ test('version', version_test)
 
 # A real torrent with a raw peer on a socketpair (see torrent_wire_test.c).
 torrent_wire_test = executable('torrent_wire_test', 'torrent_wire_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
-test('torrent_wire', torrent_wire_test, timeout: 30)
+# One test per case, so the cases run in parallel.
+torrent_wire_cases = [
+  'request_before_metadata',
+  'request_bounds',
+  'snub_short_piece',
+  'reject',
+  'piece_edges',
+  'rates',
+  'metadata_stall',
+  'choked_with_requests',
+  'holepunch_relay',
+  'no_upload',
+  'download_limit',
+  'choke_rank',
+  'keep_seeds',
+  'stale_piece',
+  'idle_peer',
+  'metadata_fetch',
+  'gone_totals',
+]
+foreach c : torrent_wire_cases
+  test('torrent_wire_' + c, torrent_wire_test, args: [c], timeout: 30)
+endforeach
 resume_have_test = executable('resume_have_test', 'resume_have_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('resume_have', resume_have_test, timeout: 30)
 piece_cap_test = executable('piece_cap_test', 'piece_cap_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)

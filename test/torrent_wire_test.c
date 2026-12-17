@@ -128,6 +128,8 @@ static uint8_t rig_ext7;        /* reserved byte 7 of the peer */
 static int rig_choke_ms;        /* 0: 10 s */
 static uint8_t rig_ext5;        /* reserved byte 5 of the peer */
 static int rig_timeout_ms;      /* request and snub timeouts; 0: the kind's */
+static int rig_snub_ms;         /* the snub timeout alone; 0: as above */
+static const char *rig_ih;      /* the infohash in hex; NULL: IH_HEX */
 
 /* A single file torrent of data, in one piece. */
 static size_t
@@ -180,7 +182,7 @@ rig_open(struct rig *r, enum rig_kind kind)
 
 	memset(r, 0, sizeof(*r));
 	CHECK(mbt_ev_new_default(&r->ev) == 0, "ev");
-	CHECK(mbt_infohash_new(&r->ih, MBT_INFOHASH_SHA1, IH_HEX) == 0, "ih");
+	CHECK(mbt_infohash_new(&r->ih, MBT_INFOHASH_SHA1, rig_ih ? rig_ih : IH_HEX) == 0, "ih");
 	/* Session defaults: with 0, the choke timer runs at each step. */
 	struct mbt_torrent_config cfg = { .ev = r->ev, .ih = r->ih, .peer_id = our_id,
 		.timers = { .maintain_interval_ms = 5000, .choke_interval_ms = 10000, .pex_interval_ms = 60000,
@@ -196,6 +198,8 @@ rig_open(struct rig *r, enum rig_kind kind)
 		cfg.timers.choke_interval_ms = rig_choke_ms;
 	if (rig_timeout_ms)
 		cfg.timers.request_timeout_ms = cfg.timers.snub_timeout_ms = rig_timeout_ms;
+	if (rig_snub_ms)
+		cfg.timers.snub_timeout_ms = rig_snub_ms;
 	CHECK(mbt_torrent_new(&r->t, &cfg) == 0, "torrent_new");
 	if (kind != MAGNET) {
 		size_t len = make_info(info, sizeof(info));
@@ -346,6 +350,16 @@ send_block(int fd, uint32_t piece, uint32_t off, uint32_t len)
 	send_msg(fd, BT_PIECE, b, 8 + len);
 }
 
+/* A block past the end of piece 0. */
+static void
+send_oob(int fd)
+{
+	uint8_t b[8 + 16] = { 0 };
+
+	put32(b + 4, DATA_LEN - 8);
+	send_msg(fd, BT_PIECE, b, sizeof(b));
+}
+
 /* A leech with an unchoked peer that has the piece. */
 static void
 rig_downloading(struct rig *r, uint8_t ext7)
@@ -403,6 +417,7 @@ test_piece_edges(void)
 	send_block(r.fd, 5, 0, 16384);          /* no such piece */
 	send_block(r.fd, 0, 0, 16384);
 	send_block(r.fd, 0, 0, 16384);          /* the same block again */
+	send_oob(r.fd);
 	pump(&r, 5);
 	CHECK(mbt_torrent_have_count(r.t) == 0, "piece done early");
 	send_block(r.fd, 0, 16384, 16384);
@@ -413,6 +428,9 @@ test_piece_edges(void)
 	CHECK(map[0] == 2, "map %d", map[0]);
 	CHECK(mbt_bitmap_isset(mbt_torrent_have_bitmap(r.t), 0) > 0, "have bitmap");
 	CHECK(memcmp(mbt_storage_memory_data(r.mem), data, DATA_LEN) == 0, "data");
+	send_block(r.fd, 0, 0, 16384);          /* a piece it has */
+	pump(&r, 5);
+	CHECK(mbt_torrent_have_count(r.t) == 1 && mbt_torrent_peer_count(r.t) == 1, "late block");
 	rig_close(&r);
 }
 
@@ -465,6 +483,11 @@ test_choked_with_requests(void)
 	}
 	alarm(0);
 	CHECK(map[0] == 0, "piece still held by a choking peer");
+	/* One piece is endgame: a block from any peer starts the piece again. */
+	send_block(r.fd, 0, 0, 16384);
+	pump(&r, 5);
+	mbt_torrent_piece_map(r.t, map, 1);
+	CHECK(map[0] == 1, "endgame block dropped");
 	rig_close(&r);
 }
 
@@ -605,6 +628,8 @@ struct xpeer {
 	int choked;                     /* the last CHOKE or UNCHOKE; -1 for none */
 };
 
+static uint8_t xpeer_ext5;       /* reserved byte 5 of new xpeers */
+
 static void
 xpeer_add(struct rig *r, struct xpeer *x, int idx)
 {
@@ -612,6 +637,7 @@ xpeer_add(struct rig *r, struct xpeer *x, int idx)
 	struct mbt_conn *conn = NULL;
 	int sv[2];
 
+	ext[5] = xpeer_ext5;
 	memset(x, 0, sizeof(*x));
 	x->handshake = 68;
 	x->choked = -1;
@@ -734,6 +760,209 @@ test_keep_seeds(void)
 	rig_close(&r);
 }
 
+/* Count the requests for offset off of piece 0. */
+static int
+requests_at(const struct rig *r, uint32_t off)
+{
+	int count = 0;
+
+	for (size_t o = 68; o + 4 <= r->outlen; ) {
+		const uint8_t *m = r->out + o;
+		size_t ml = (size_t)m[0] << 24 | (size_t)m[1] << 16 | (size_t)m[2] << 8 | m[3];
+
+		if (ml == 13 && o + 17 <= r->outlen && m[4] == BT_REQUEST &&
+		    (uint32_t)(m[9] << 24 | m[10] << 16 | m[11] << 8 | m[12]) == off)
+			count++;
+		o += 4 + ml;
+	}
+	return count;
+}
+
+/* A peer that sends one block and then nothing, with the snub timeout far
+ * off: after the request timeout the piece goes back to the picker, and the
+ * torrent asks for the block it had again. One piece is endgame, so a
+ * request for a block it lacks proves nothing.
+ */
+static void
+test_stale_piece(void)
+{
+	struct rig r;
+
+	printf("test_stale_piece\n"); fflush(stdout);
+	rig_timeout_ms = 300;
+	rig_snub_ms = 60000;
+	rig_downloading(&r, 0);
+	rig_timeout_ms = rig_snub_ms = 0;
+	send_block(r.fd, 0, 0, 16384);
+	pump(&r, 5);
+	CHECK(requests_at(&r, 0) == 1, "block 0 asked %d times", requests_at(&r, 0));
+	signal(SIGALRM, on_alarm);
+	alarm(10);
+	for (int i = 0; i < 200 && requests_at(&r, 0) == 1; i++)
+		pump(&r, 1);
+	alarm(0);
+	CHECK(requests_at(&r, 0) == 2, "block 0 not asked again");
+	CHECK(mbt_torrent_peer_count(r.t) == 1, "peer dropped");
+	rig_close(&r);
+}
+
+/* A peer with no pieces that sends nothing: after the snub timeout the
+ * torrent drops it. */
+static void
+test_idle_peer(void)
+{
+	struct rig r;
+
+	printf("test_idle_peer\n"); fflush(stdout);
+	rig_timeout_ms = 300;
+	rig_open(&r, LEECH);
+	rig_timeout_ms = 0;
+	signal(SIGALRM, on_alarm);
+	alarm(10);
+	for (int i = 0; i < 300 && mbt_torrent_peer_count(r.t) > 0; i++)
+		pump(&r, 1);
+	alarm(0);
+	CHECK(mbt_torrent_peer_count(r.t) == 0, "idle peer kept");
+	rig_close(&r);
+}
+
+/* Send ut_metadata piece idx of meta, total bytes long. */
+static void
+send_meta(int fd, int idx, const char *meta, size_t total)
+{
+	static uint8_t b[1 + 64 + 16384];
+	size_t off = (size_t)idx * 16384, len = total - off < 16384 ? total - off : 16384;
+	int n;
+
+	b[0] = 3;                       /* the torrent's ut_metadata id */
+	n = snprintf((char *)b + 1, 64, "d8:msg_typei1e5:piecei%de10:total_sizei%zuee",
+	    idx, total);
+	memcpy(b + 1 + n, meta + off, len);
+	send_msg(fd, BT_EXTENDED, b, 1 + (size_t)n + len);
+}
+
+/* A magnet rig for the info dict meta, with a peer that has it. */
+static void
+rig_meta(struct rig *r, const char *meta, size_t len)
+{
+	char hs[96], hex[41];
+	uint8_t h[20];
+	SHA1_CTX c;
+	int n;
+
+	SHA1Init(&c);
+	SHA1Update(&c, (const uint8_t *)meta, len);
+	SHA1Final(h, &c);
+	for (int i = 0; i < 20; i++)
+		snprintf(hex + 2 * i, 3, "%02x", h[i]);
+	rig_ih = hex;
+	rig_ext5 = BT_EXT_BIT;
+	rig_open(r, MAGNET);
+	rig_ih = NULL;
+	rig_ext5 = 0;
+	n = snprintf(hs, sizeof(hs), "%cd1:md11:ut_metadatai3ee13:metadata_sizei%zuee", 0, len);
+	send_msg(r->fd, BT_EXTENDED, hs, (size_t)n);
+	pump(r, 5);
+}
+
+/* Metadata in two blocks. A copy with a bad byte fails the hash and is
+ * dropped; the good copy then sets the metadata. */
+static void
+test_metadata_fetch(void)
+{
+	static char meta[256 + 20000], bad[sizeof(meta)];
+	struct rig r;
+	size_t len;
+
+	printf("test_metadata_fetch\n"); fflush(stdout);
+	len = make_info(meta, sizeof(meta)) - 1;        /* without the last 'e' */
+	len += (size_t)snprintf(meta + len, sizeof(meta) - len, "4:zpad20000:");
+	memset(meta + len, 'z', 20000);
+	len += 20000;
+	meta[len++] = 'e';
+	memcpy(bad, meta, len);
+	bad[len - 2] = 'y';
+	rig_meta(&r, meta, len);
+	send_meta(r.fd, 0, bad, len);
+	send_meta(r.fd, 1, bad, len);
+	pump(&r, 5);
+	CHECK(mbt_torrent_state(r.t) == MBT_TORRENT_INIT, "bad metadata taken");
+	send_meta(r.fd, 0, meta, len);
+	pump(&r, 5);
+	CHECK(mbt_torrent_state(r.t) == MBT_TORRENT_INIT, "half the metadata taken");
+	send_meta(r.fd, 1, meta, len);
+	pump(&r, 5);
+	CHECK(mbt_torrent_state(r.t) != MBT_TORRENT_INIT, "good metadata not taken");
+	rig_close(&r);
+
+	/* The hash is right, but the info dict is not a torrent. */
+	rig_meta(&r, "d4:name1:ae", 11);
+	send_meta(r.fd, 0, "d4:name1:ae", 11);
+	pump(&r, 5);
+	CHECK(mbt_torrent_state(r.t) == MBT_TORRENT_ERROR, "state %d", mbt_torrent_state(r.t));
+	rig_close(&r);
+}
+
+/* One xpeer on port port takes blocks bytes of piece 0 from a seed, then
+ * leaves. */
+static void
+xpeer_take(struct rig *r, int idx, uint16_t port, int blocks)
+{
+	struct xpeer x;
+	char hs[32];
+	int n;
+
+	xpeer_ext5 = BT_EXT_BIT;
+	xpeer_add(r, &x, idx);
+	xpeer_ext5 = 0;
+	n = snprintf(hs, sizeof(hs), "%cd1:pi%uee", 0, port);
+	send_msg(x.fd, BT_EXTENDED, hs, (size_t)n);
+	send_msg(x.fd, BT_INTERESTED, NULL, 0);
+	for (int i = 0; i < 100 && xchoked(&x) != 0; i++)
+		xpump(r, &x, 1, 1);
+	CHECK(xchoked(&x) == 0, "peer %d not unchoked", idx);
+	for (int b = 0; b < blocks; b++)
+		send_request(x.fd, 0, (uint32_t)b * 16384, 16384);
+	xpump(r, &x, 1, 3);
+	close(x.fd);
+	for (int i = 0; i < 100 && mbt_torrent_peer_count(r->t) > 0; i++)
+		pump(r, 1);
+	CHECK(mbt_torrent_peer_count(r->t) == 0, "peer %d kept", idx);
+}
+
+/* Totals of peers that left: a peer that comes back adds to its entry, and
+ * a full list drops the entry with the fewest bytes, but only for a peer
+ * with more. */
+static void
+test_gone_totals(void)
+{
+	static struct mbt_peer_total tot[MBT_PEER_TOTALS];
+	struct rig r;
+	int n, found = 0;
+
+	printf("test_gone_totals\n"); fflush(stdout);
+	rig_open(&r, SEED);
+	close(r.fd);
+	r.fd = -1;
+	pump(&r, 5);
+	for (int i = 0; i < MBT_PEER_TOTALS; i++)
+		xpeer_take(&r, i, (uint16_t)(1000 + i), 1);
+	xpeer_take(&r, 40, 1000, 1);                   /* back again */
+	xpeer_take(&r, 41, 3000, 2);                   /* more bytes: takes a place */
+	xpeer_take(&r, 42, 2000, 1);                   /* no more bytes: no place */
+	n = mbt_torrent_peer_totals(r.t, tot, MBT_PEER_TOTALS);
+	CHECK(n == MBT_PEER_TOTALS, "totals: %d", n);
+	for (int i = 0; i < n; i++) {
+		CHECK(tot[i].port != 2000, "port 2000 has a place");
+		if (tot[i].port == 1000)
+			CHECK(tot[i].uploaded == 2 * 16384, "port 1000 sent %llu",
+			    (unsigned long long)tot[i].uploaded);
+		found += tot[i].port == 1000 || tot[i].port == 3000;
+	}
+	CHECK(found == 2, "ports 1000 and 3000: %d", found);
+	rig_close(&r);
+}
+
 static const struct {
 	const char *name;
 	void (*fn)(void);
@@ -751,20 +980,29 @@ static const struct {
 	{ "download_limit", test_download_limit },
 	{ "choke_rank", test_choke_rank },
 	{ "keep_seeds", test_keep_seeds },
+	{ "stale_piece", test_stale_piece },
+	{ "idle_peer", test_idle_peer },
+	{ "metadata_fetch", test_metadata_fetch },
+	{ "gone_totals", test_gone_totals },
 };
 
 /* With no argument run every case; with a name, only that one. */
 int
 main(int argc, char **argv)
 {
+	int ran = 0;
+
 	signal(SIGPIPE, SIG_IGN);
 	if (getenv("TEST_LOG")) {
 		mbt_log_set(mbt_log_stderr, NULL);
 		mbt_log_set_debug(~0u);
 	}
 	for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
-		if (argc < 2 || strcmp(argv[1], tests[i].name) == 0)
+		if (argc < 2 || strcmp(argv[1], tests[i].name) == 0) {
 			tests[i].fn();
+			ran++;
+		}
+	CHECK(ran > 0, "no case %s", argv[1]);
 	printf("all torrent wire tests passed\n");
 	return 0;
 }
