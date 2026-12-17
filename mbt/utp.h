@@ -39,6 +39,7 @@ struct mbt_utp_config {
 	 * default 32. It sets the memory and the top speed of each socket. */
 	uint32_t window_pkts;
 	int stall_timeout_ms;       /* no ack progress for this long ends a socket; default 10000 */
+	int connect_timeout_ms;     /* no answer to the SYNs ends a connect; default about 5000 */
 };
 
 MBT_API int mbt_utp_ctx_new(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg);

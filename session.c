@@ -398,7 +398,8 @@ session_now_ms(void)
 
 /*
  * Time between LSD packets, in usec: five per interval, at most the one a
- * minute of BEP 14. Below lsd_interval 5, only for tests, it goes to 200 ms.
+ * minute of BEP 14. It is not less than 200 ms, as for an lsd_interval
+ * under 1 s in tests.
  */
 #define LSD_TICK_MIN_US 200000ULL
 #define LSD_TICK_MAX_US 60000000ULL
@@ -1413,11 +1414,13 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	s->listener.fd4 = s->listener.fd6 = -1;
 
 	/* A bad uTP config fails here, before any part of the session exists. */
-	if (cfg->utp.stall_timeout_ms < 0 || (cfg->utp.window_pkts != 0 &&
+	if (cfg->utp.stall_timeout_ms < 0 || cfg->utp.connect_timeout_ms < 0 ||
+	    (cfg->utp.window_pkts != 0 &&
 	    (cfg->utp.window_pkts < 8 || cfg->utp.window_pkts > 1024))) {
 		mbt_log_warn(MBT_LOG_SESSION,
 		    "invalid utp config: window_pkts=%u (must be 0 or 8..1024), "
-		    "stall_timeout_ms=%d", cfg->utp.window_pkts, cfg->utp.stall_timeout_ms);
+		    "stall_timeout_ms=%d, connect_timeout_ms=%d", cfg->utp.window_pkts,
+		    cfg->utp.stall_timeout_ms, cfg->utp.connect_timeout_ms);
 		free(s);
 		return -EINVAL;
 	}

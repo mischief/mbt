@@ -464,6 +464,9 @@ default of 32.
 .Fa stall_timeout_ms
 ends a socket that gets no ack progress for that long; 0 for the default of
 10000.
+.Fa connect_timeout_ms
+ends a connect with no answer after that long; 0 for the default of about
+5000.
 .Fn mbt_session_new
 fails with
 .Er EINVAL

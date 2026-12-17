@@ -903,6 +903,7 @@ test_config(void)
 	struct mbt_ev *ev;
 	struct mbt_utp_config bad[] = {
 		{.window_pkts = 7}, {.window_pkts = 1025}, {.stall_timeout_ms = -1},
+		{.connect_timeout_ms = -1},
 	};
 
 	assert(mbt_ev_new_default(&ev) == 0);

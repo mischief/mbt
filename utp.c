@@ -271,6 +271,7 @@ struct mbt_utp_ctx {
 
 	uint32_t          window_pkts;   /* resolved window for sockets on this ctx */
 	uint64_t          stall_timeout_us;
+	uint64_t          syn_rto_us;    /* wait after each SYN; 0 = the RTO */
 
 	/* Cached monotonic time (us) for the current inbound datagram. The
 	 * clocksource can be slow (e.g. HPET), and processing one datagram used
@@ -1157,6 +1158,9 @@ static void
 utp_arm_rto(struct mbt_utp_sock *s)
 {
 	uint64_t usec = (uint64_t)s->ledbat.timeout_ms * 1000;
+
+	if (s->state == UTP_CS_SYN_SENT && s->ctx->syn_rto_us)
+		usec = s->ctx->syn_rto_us;
 	if (!s->rto_timer)
 		mbt_ev_timer_new(s->ctx->ev, &s->rto_timer, usec, utp_rto_cb, s);
 	else
@@ -1699,7 +1703,7 @@ mbt_utp_ctx_new_mux(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg,
 {
 	struct mbt_utp_ctx *ctx;
 
-	if (cfg->stall_timeout_ms < 0 ||
+	if (cfg->stall_timeout_ms < 0 || cfg->connect_timeout_ms < 0 ||
 	    (cfg->window_pkts != 0 && (cfg->window_pkts < 8 || cfg->window_pkts > 1024)))
 		return -EINVAL;
 	if ((ctx = calloc(1, sizeof(*ctx))) == NULL)
@@ -1712,6 +1716,9 @@ mbt_utp_ctx_new_mux(struct mbt_utp_ctx **out, const struct mbt_utp_config *cfg,
 	ctx->accept_arg = cfg->accept_arg;
 	/* utp_resolve_window rounds it when each socket is made. */
 	ctx->window_pkts = cfg->window_pkts;
+	/* The SYN and each resend wait an equal part of the connect timeout. */
+	ctx->syn_rto_us = (uint64_t)cfg->connect_timeout_ms * 1000 /
+	    (UTP_SYN_MAX_RETRANSMITS + 1);
 	ctx->stall_timeout_us = cfg->stall_timeout_ms ?
 	    (uint64_t)cfg->stall_timeout_ms * 1000 : UTP_STALL_TIMEOUT_US;
 

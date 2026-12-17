@@ -184,6 +184,7 @@ leecher(struct mbt_storage_memory *mem, int maintain_ms, const char *hex,
 		.disable_tcp = 1,
 		.max_peers = 10,
 		.timers = { .pex_interval_ms = 200, .maintain_interval_ms = maintain_ms },
+		.utp = { .connect_timeout_ms = 500 },
 	};
 	struct mbt_session *s;
 	char magnet[256];
@@ -256,6 +257,8 @@ main(int argc, char **argv)
 	assert(fwc.dropped > 0 && "A's direct SYN should have hit C's firewall");
 	assert(fwc.syns_to_watch > 0 && "C never sent a SYN to A: no holepunch connect");
 	assert(a_has_c && c_has_a && "A and C did not connect through the holepunch");
+	/* The direct SYNs of A give up after connect_timeout_ms, not 5 s. */
+	assert(chk.ticks < 30 && "connect_timeout_ms was not used");
 
 	mbt_session_free(a);
 	mbt_session_free(c);

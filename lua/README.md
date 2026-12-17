@@ -92,8 +92,9 @@ removed torrent.
     accepts (default 0, no limit).
   - `max_peers`, `max_pieces_per_peer`, `min_peers_before_download`, `reqq`,
     `max_pipeline`: see `struct mbt_session_config`.
-  - `utp_window_pkts`, `utp_stall_timeout_ms`: `window_pkts` and
-    `stall_timeout_ms` of `struct mbt_utp_config`.
+  - `utp_window_pkts`, `utp_stall_timeout_ms`, `utp_connect_timeout_ms`:
+    `window_pkts`, `stall_timeout_ms` and `connect_timeout_ms` of
+    `struct mbt_utp_config`.
   - `http`: default true in builds with libcurl. false stops HTTP and HTTPS
     trackers.
   - `timers`: a table with the fields of `struct mbt_timers`, in milliseconds. See
