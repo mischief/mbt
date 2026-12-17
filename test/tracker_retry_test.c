@@ -2,8 +2,10 @@
 /*
  * A failed announce retries with backoff, a good tracker sets the pace, and
  * the log names the tracker that failed. A magnet announces as a leech.
+ * A reply with a buffer and length 0 fails, and the library frees the buffer.
  */
 #include <assert.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +14,7 @@
 #include <unistd.h>
 
 #include "mbt/event.h"
+#include "mbt/infohash.h"
 #include "mbt/log.h"
 #include "mbt/metainfo.h"
 #include "mbt/session.h"
@@ -242,6 +245,47 @@ test_log(void)
 	    "host not found\n"));
 }
 
+static int empty_err;
+
+static int
+empty_http(struct mbt_http_request *req, mbt_http_done_fn done, void *done_arg, void *arg)
+{
+	struct mbt_http_response resp = {.data = malloc(1), .len = 0};
+
+	(void)req;
+	(void)arg;
+	assert(resp.data);
+	done(&resp, done_arg);
+	return 0;
+}
+
+static void
+empty_done(struct mbt_infohash *ih, int err, int interval, void *arg)
+{
+	(void)ih;
+	(void)interval;
+	(void)arg;
+	empty_err = err;
+}
+
+/* The buffer is freed by the library. LeakSanitizer reports it if not. */
+static void
+test_empty_reply(void)
+{
+	uint8_t pid[20] = {0};
+	struct mbt_infohash *ih;
+	struct mbt_tracker_request req = {
+		.ev = ev, .peer_id = pid, .listen_port = 7000, .done_cb = empty_done,
+	};
+
+	assert(mbt_infohash_new(&ih, MBT_INFOHASH_SHA1,
+	                        "0123456789abcdef0123456789abcdef01234567") == 0);
+	req.ih = ih;
+	assert(mbt_tracker_http_announce("http://t.invalid/announce", &req, empty_http, NULL) == 0);
+	assert(empty_err == -EIO);
+	mbt_infohash_unref(ih);
+}
+
 int
 main(void)
 {
@@ -254,6 +298,7 @@ main(void)
 	test_dead_tracker();
 	test_log();
 	test_magnet_left();
+	test_empty_reply();
 	mbt_ev_destroy(ev);
 	snprintf(cmd, sizeof(cmd), "rm -rf %s", tmpdir);
 	assert(system(cmd) == 0);

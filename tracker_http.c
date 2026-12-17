@@ -37,6 +37,9 @@ http_announce_done(struct mbt_http_response *resp, void *arg)
 	struct mbt_tracker_request *req = &ctx->req;
 
 	if (!resp || !resp->data || resp->len == 0) {
+		/* a hook can give a buffer for an empty body */
+		if (resp)
+			free(resp->data);
 		if (req->done_cb)
 			req->done_cb(req->ih, -EIO, 0, req->arg);
 		mbt_infohash_unref(req->ih);
