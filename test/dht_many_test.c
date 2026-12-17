@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -30,6 +31,8 @@
 #define NODE_TIMEOUT_MS 200     /* a silent node holds a search this long */
 #define HOG_STEPS 60             /* three searches, at 10 ms a step */
 #define AFTER_STEPS 20           /* steps to wait for a packet that must not come */
+/* Longer than the uptime: the first lookup and announce must not wait for it. */
+#define LONG_MS INT_MAX
 
 static char tmpdir[] = "/tmp/mbt_dhtmany_XXXXXX";
 static struct mbt_ev *ev;
@@ -429,7 +432,7 @@ test_user_share(uint16_t silent, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000, .max_lookups = 4},
-	    .timers = {.maintain_interval_ms = 200}};
+	    .timers = {.maintain_interval_ms = 200, .dht_refresh_ms = LONG_MS}};
 	struct mbt_dht *node;
 	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000,
 	    .node_timeout_ms = NODE_TIMEOUT_MS};
@@ -479,7 +482,8 @@ static void
 test_download_first(struct mbt_dht *probe, uint16_t port, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = PACE_RATE}};
+	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = PACE_RATE},
+	    .timers = {.dht_refresh_ms = LONG_MS, .dht_retry_ms = LONG_MS}};
 	struct mbt_storage_memory *m = mbt_storage_memory_new();
 	struct mbt_add_torrent_cfg ac = {.storage = mbt_storage_memory_storage(m)};
 	struct mbt_session *s;
@@ -551,7 +555,7 @@ main(void)
 
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
-	    .timers = {.maintain_interval_ms = 200}};
+	    .timers = {.maintain_interval_ms = 200, .dht_refresh_ms = LONG_MS}};
 
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_lsd(s);

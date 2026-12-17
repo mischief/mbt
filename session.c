@@ -578,10 +578,8 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 			/* Look up again soon while few peers, else at dht_refresh. */
 			uint64_t interval = (uint64_t)(mbt_torrent_peer_count(st->torrent) < 5 ?
 			    s->timers.dht_retry_ms : s->timers.dht_refresh_ms);
-			if (now - st->last_dht_lookup >= interval) {
-				st->last_dht_lookup = now;
+			if (st->last_dht_lookup == 0 || now - st->last_dht_lookup >= interval)
 				session_dht_request(s, st, DHT_WANT_PEERS);
-			}
 		}
 
 		/* DHT announce: tell the network we have this torrent (every 15 min) */
@@ -590,7 +588,8 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 			uint64_t now = session_now_ms();
 
 			/* An announce needs fresh tokens, so it follows a lookup. */
-			if (now - st->last_dht_announce >= (uint64_t)s->timers.dht_refresh_ms &&
+			if ((st->last_dht_announce == 0 ||
+			     now - st->last_dht_announce >= (uint64_t)s->timers.dht_refresh_ms) &&
 			    st->announce_lookup == 0) {
 				st->announce_lookup = now;
 				session_dht_request(s, st, DHT_WANT_ANNOUNCE);
@@ -1971,6 +1970,8 @@ session_dht_request(struct mbt_session *s, struct session_torrent *st, int want)
 		TAILQ_INSERT_TAIL(&s->dht_queue[st->dht_class], st, dht_entry);
 	}
 	st->dht_want |= want;
+	if (want & DHT_WANT_PEERS)
+		st->last_dht_lookup = session_now_ms();
 	session_dht_schedule(s);
 }
 
