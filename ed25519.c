@@ -199,13 +199,19 @@ fZ(gf o, const gf a, const gf b)
 static const uint8_t FCARRY[12] = { 0, 4, 1, 5, 2, 6, 3, 7, 4, 8, 9, 0 };
 
 /*
+ * x << n for a signed 64-bit x. A left shift of a negative value is
+ * undefined in C, so the shift is done on the unsigned bits.
+ */
+#define SHL(x, n) ((int64_t)((uint64_t)(x) << (n)))
+
+/*
  * 19 * x, as shifts and adds.
  *
  * x is 64 bits here, and a 32-bit target has no 64-bit multiply: the
  * compiler answers `19 * x` with a call to libgcc's __muldi3. Three
  * shifts and two adds are inline everywhere, and 19 is 16 + 2 + 1.
  */
-#define MUL19(x) (((x) << 4) + ((x) << 1) + (x))
+#define MUL19(x) (SHL((x), 4) + SHL((x), 1) + (x))
 
 static void
 fcarry(int64_t h[10])
@@ -224,10 +230,10 @@ fcarry(int64_t h[10])
 		 */
 		if (k & 1) {
 			c = (h[k] + ((int64_t)1 << 24)) >> 25;
-			h[k] -= c << 25;
+			h[k] -= SHL(c, 25);
 		} else {
 			c = (h[k] + ((int64_t)1 << 25)) >> 26;
-			h[k] -= c << 26;
+			h[k] -= SHL(c, 26);
 		}
 
 		if (k == 9)
@@ -355,10 +361,10 @@ pack25519(uint8_t *o, const gf n)
 	for (i = 0; i < 9; i++) {
 		if (i & 1) {
 			h[i + 1] += h[i] >> 25;
-			h[i] -= (h[i] >> 25) << 25;
+			h[i] -= SHL(h[i] >> 25, 25);
 		} else {
 			h[i + 1] += h[i] >> 26;
-			h[i] -= (h[i] >> 26) << 26;
+			h[i] -= SHL(h[i] >> 26, 26);
 		}
 	}
 	h[9] &= ((int64_t)1 << 25) - 1;
@@ -612,7 +618,7 @@ modL(uint8_t *r, int64_t x[64])
 		for (j = i - 32; j < i - 12; j++) {
 			x[j] += carry - 16 * x[i] * Lorder[j - (i - 32)];
 			carry = (x[j] + 128) >> 8;
-			x[j] -= carry << 8;
+			x[j] -= SHL(carry, 8);
 		}
 		x[j] += carry;
 		x[i] = 0;
