@@ -525,6 +525,56 @@ test_holepunch_relay(void)
 	rig_close(&r);
 }
 
+/* Requests wait behind a 1 B/s upload limit. no_upload chokes the peer and
+ * drops them: no block is sent. */
+static void
+test_no_upload(void)
+{
+	struct rig r;
+
+	printf("test_no_upload\n"); fflush(stdout);
+	rig_open(&r, SEED);
+	send_msg(r.fd, BT_INTERESTED, NULL, 0);
+	pump(&r, 3);
+	CHECK(count_msgs(&r, BT_UNCHOKE) >= 1, "peer not unchoked: the test needs it");
+	mbt_torrent_set_upload_rate(r.t, 1);
+	send_request(r.fd, 0, 0, 16384);
+	send_request(r.fd, 0, 16384, 16384);
+	pump(&r, 5);
+	CHECK(count_msgs(&r, BT_PIECE) <= 1, "the limit sent %d blocks", count_msgs(&r, BT_PIECE));
+	int sent = count_msgs(&r, BT_PIECE);
+	mbt_torrent_set_no_upload(r.t, 1);
+	mbt_torrent_set_upload_rate(r.t, 0);
+	pump(&r, 10);
+	CHECK(count_msgs(&r, BT_CHOKE) >= 1, "peer not choked");
+	CHECK(count_msgs(&r, BT_PIECE) == sent, "blocks sent after no_upload");
+	rig_close(&r);
+}
+
+/* A download limit of one block a second: the first block is asked for at
+ * once, the next ones after the limit lets them. */
+static void
+test_download_limit(void)
+{
+	uint8_t bf = 0x80;
+	struct rig r;
+	int first;
+
+	printf("test_download_limit\n"); fflush(stdout);
+	rig_open(&r, LEECH);
+	mbt_torrent_set_download_rate(r.t, 16384);
+	send_msg(r.fd, BT_BITFIELD, &bf, 1);
+	send_msg(r.fd, BT_UNCHOKE, NULL, 0);
+	pump(&r, 5);
+	first = count_msgs(&r, BT_REQUEST);
+	CHECK(first >= 1 && first < 3, "requests at once: %d", first);
+	send_block(r.fd, 0, 0, 16384);
+	for (int i = 0; i < 300 && count_msgs(&r, BT_REQUEST) == first; i++)
+		pump(&r, 1);
+	CHECK(count_msgs(&r, BT_REQUEST) > first, "no request after the wait");
+	rig_close(&r);
+}
+
 /* Rate limits: set, change, and clear. */
 static void
 test_rates(void)
@@ -697,6 +747,8 @@ static const struct {
 	{ "metadata_stall", test_metadata_stall },
 	{ "choked_with_requests", test_choked_with_requests },
 	{ "holepunch_relay", test_holepunch_relay },
+	{ "no_upload", test_no_upload },
+	{ "download_limit", test_download_limit },
 	{ "choke_rank", test_choke_rank },
 	{ "keep_seeds", test_keep_seeds },
 };

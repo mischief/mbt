@@ -311,6 +311,30 @@ static const struct mbt_storage_ops sync_ops = {
 	.remove = bad_remove, .close = bad_close, .sync = do_sync,
 };
 
+static int marks[2];               /* mark calls: off, on */
+static int mark_err;
+
+static int
+fail_open(void *ctx, struct mbt_torrent *t, struct mbt_storage_handle **out)
+{
+	(void)ctx; (void)t; (void)out;
+	return -EACCES;
+}
+
+static int
+count_mark(void *ctx, struct mbt_torrent *t, int on)
+{
+	(void)ctx; (void)t;
+	marks[on != 0]++;
+	return on ? mark_err : 0;
+}
+
+/* The open fails after the move mark is set: the mark is cleared. */
+static const struct mbt_storage_ops open_fail_ops = {
+	.open = fail_open, .write_piece = bad_write, .read_piece = bad_read,
+	.remove = bad_remove, .close = bad_close, .mark = count_mark,
+};
+
 static const struct mbt_storage_ops no_remove_ops = {
 	.open = bad_open, .write_piece = bad_write, .read_piece = bad_read,
 	.close = bad_close,
@@ -331,6 +355,15 @@ test_failures(void)
 
 	assert(mbt_torrent_move_storage(t, lacking, NULL, move_cb, NULL) == -ENOTSUP);
 	removed = 0;
+
+	struct mbt_storage *no_open = mbt_storage_new(&open_fail_ops, &handle);
+	assert(mbt_torrent_move_storage(t, no_open, "elsewhere", move_cb, NULL) == -EACCES);
+	assert(marks[1] == 1 && marks[0] == 1);
+	mark_err = -EIO;
+	assert(mbt_torrent_move_storage(t, no_open, NULL, move_cb, NULL) == -EIO);
+	assert(marks[1] == 2 && marks[0] == 1);
+	mark_err = 0;
+	mbt_storage_unref(no_open);
 
 	writes_left = 0;
 	assert(mbt_torrent_move_storage(t, bad, NULL, move_cb, NULL) == 0);
