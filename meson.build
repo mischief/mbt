@@ -245,8 +245,13 @@ install_headers(
 pkg = import('pkgconfig')
 pkg.generate(libmbt, name: 'mbt', description: 'BitTorrent library')
 if get_option('tests')
+  # A program that links a sanitized libmbt must load the runtime first.
+  install_cc = cc.cmd_array()
+  if get_option('b_sanitize') != 'none'
+    install_cc += '-fsanitize=' + get_option('b_sanitize')
+  endif
   test('install', find_program('test/install_test.sh'),
-       args: [find_program('meson'), meson.project_build_root()] + cc.cmd_array(),
+       args: [find_program('meson'), meson.project_build_root()] + install_cc,
        timeout: 60)
 endif
 endif
