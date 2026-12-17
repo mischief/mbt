@@ -50,6 +50,15 @@ void mbt_udp_mux_set_tracker(struct mbt_udp_mux *m, mbt_udp_handler h, void *arg
 int  mbt_udp_mux_sendto(struct mbt_udp_mux *m, const void *buf, size_t len,
                         const struct sockaddr *dst, socklen_t dstlen);
 
+/*
+ * Queue a datagram while the mux is corked, else send it now. The queue goes
+ * out at the last uncork, in batches. A send error is not returned.
+ */
+int  mbt_udp_mux_queue(struct mbt_udp_mux *m, const void *buf, size_t len,
+                       const struct sockaddr *dst, socklen_t dstlen);
+void mbt_udp_mux_cork(struct mbt_udp_mux *m);
+void mbt_udp_mux_uncork(struct mbt_udp_mux *m);
+
 /* Actual bound port. */
 uint16_t mbt_udp_mux_port(struct mbt_udp_mux *m);
 int mbt_udp_mux_has_ipv4(const struct mbt_udp_mux *m);

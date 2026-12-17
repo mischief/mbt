@@ -180,6 +180,16 @@ _verscript = '-Wl,--version-script=' + meson.current_source_dir() / 'libmbt.map'
 libmbt_link_args = cc.has_link_argument(_verscript) ? [_verscript] : []
 libmbt_link_depends = libmbt_link_args.length() > 0 ? files('libmbt.map') : []
 
+if cc.has_function('sendmmsg', prefix: '#define _GNU_SOURCE\n#include <sys/socket.h>')
+  add_project_arguments('-DHAVE_SENDMMSG', language: 'c')
+endif
+if cc.has_header_symbol('netinet/udp.h', 'UDP_SEGMENT')
+  add_project_arguments('-DHAVE_UDP_GSO', language: 'c')
+endif
+if cc.has_header_symbol('netinet/udp.h', 'UDP_GRO')
+  add_project_arguments('-DHAVE_UDP_GRO', language: 'c')
+endif
+
 libcurl_dep = dependency('libcurl', version: '>= 7.85', required: get_option('curl'))
 if libcurl_dep.found()
   bt_src += 'http_curl.c'

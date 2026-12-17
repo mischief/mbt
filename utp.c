@@ -886,20 +886,28 @@ utp_sock_new(struct mbt_utp_ctx *ctx,
 
 /* ---- wire send ---- */
 
+/* queue: data and acks may wait for the mux to batch them. */
 static int
-utp_do_sendto(struct mbt_utp_sock *s, const void *buf, size_t len)
+utp_send_pkt(struct mbt_utp_sock *s, const void *buf, size_t len, int queue)
 {
 	struct mbt_utp_ctx *ctx = s->ctx;
+	struct sockaddr *dst = (struct sockaddr *)&s->peer_addr;
 
 	utp_trace_pkt("tx", buf, len);
 
 	if (ctx->tx_hook &&
-	    ctx->tx_hook(ctx, buf, len, (struct sockaddr *)&s->peer_addr,
-	                 s->peer_addrlen, ctx->tx_hook_arg) == 0)
+	    ctx->tx_hook(ctx, buf, len, dst, s->peer_addrlen, ctx->tx_hook_arg) == 0)
 		return (int)len;	/* dropped "on the wire" */
 
-	return mbt_udp_mux_sendto(ctx->mux, buf, len,
-	                          (struct sockaddr *)&s->peer_addr, s->peer_addrlen);
+	if (queue)
+		return mbt_udp_mux_queue(ctx->mux, buf, len, dst, s->peer_addrlen);
+	return mbt_udp_mux_sendto(ctx->mux, buf, len, dst, s->peer_addrlen);
+}
+
+static int
+utp_do_sendto(struct mbt_utp_sock *s, const void *buf, size_t len)
+{
+	return utp_send_pkt(s, buf, len, 0);
 }
 
 /* Build SACK extension covering the whole window. bit i = recv_queue holds
@@ -954,7 +962,7 @@ utp_send_ack(struct mbt_utp_sock *s)
 		total += ext_len;
 	}
 
-	return utp_do_sendto(s, buf, total);
+	return utp_send_pkt(s, buf, total, 1);
 }
 
 static void utp_ack_timer_cb(struct mbt_ev_timer *t, void *arg);
@@ -1032,7 +1040,7 @@ utp_send_data(struct mbt_utp_sock *s, uint16_t seq,
 
 	memcpy(buf + UTP_HEADER_SIZE, payload, payload_len);
 
-	return utp_do_sendto(s, buf, UTP_HEADER_SIZE + payload_len);
+	return utp_send_pkt(s, buf, UTP_HEADER_SIZE + payload_len, 1);
 }
 
 /* Extract payload bytes from sbuf ring starting at absolute offset off */
@@ -1057,6 +1065,7 @@ utp_flush(struct mbt_utp_sock *s)
 	if (s->state != UTP_CS_CONNECTED)
 		return 0;
 
+	mbt_udp_mux_cork(s->ctx->mux);
 	for (;;) {
 		/* Nothing left to send? Use equality, not sbuf_wr <= sbuf_snd: these
 		 * are monotonic uint32 byte counters that wrap at 2^32 (~4 GiB on a
@@ -1116,6 +1125,7 @@ utp_flush(struct mbt_utp_sock *s)
 
 		utp_send_data(s, cur_seq, payload, chunk);
 	}
+	mbt_udp_mux_uncork(s->ctx->mux);
 	/* An ack rearms a running timer, but no ack can start one. */
 	if (s->send_una != s->seq_nr && !s->rto_timer) {
 		s->stall_since = utp_now_us_c(s);

@@ -269,6 +269,10 @@ utp_wire_test = executable('utp_wire_test', 'utp_wire_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('utp_wire', utp_wire_test, timeout: 30, suite: 'utp')
 
+udp_mux_test = executable('udp_mux_test', 'udp_mux_test.c', '../net.c',
+  link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('udp_mux', udp_mux_test, timeout: 30, suite: 'utp')
+
 # A one-way transfer across the 2^32 byte-counter wrap.
 utp_throughput_test = executable('utp_throughput_test', 'utp_throughput_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
