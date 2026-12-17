@@ -49,9 +49,7 @@
 .Ft void
 .Fn mbt_ringbuf_write_done "struct mbt_ringbuf *r" "uint32_t len"
 .Sh DESCRIPTION
-.Ao
 .Vt struct mbt_ringbuf
-.An
 is a dynamic ring buffer that grows from 1 MSS (1460 bytes), doubling up to
 .Fa max_cap .
 When
