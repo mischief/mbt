@@ -47,7 +47,8 @@ static struct mbt_session *
 new_session(struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
-	    .default_storage = st, .dht = {.send_rate = 1000}};
+	    .default_storage = st, .dht = {.send_rate = 1000},
+	    .timers = {.maintain_interval = 1, .dht_retry = 1}};
 	struct mbt_session *s;
 
 	assert(mbt_session_new(&s, &cfg) == 0);
@@ -70,8 +71,11 @@ run(int v2_only, const char *which)
 	unsigned char *enc;
 	size_t enc_len;
 	char path[300], uri[200];
+	struct mbt_dht_config hcfg = {.ev = ev, .send_rate = 1000};
 	time_t end;
 
+	/* A new hub, so no lookup waits on nodes of a past run. */
+	assert(mbt_dht_new(&hub, &hcfg) == 0);
 	snprintf(path, sizeof(path), "%s/d", tmpdir);
 	assert(mbt_metainfo_new(&mi) == 0);
 	assert((v2_only ? mbt_metainfo_set_content_v2(mi, path)
@@ -107,6 +111,7 @@ run(int v2_only, const char *which)
 
 	mbt_session_free(leech);
 	mbt_session_free(seed);
+	mbt_dht_free(hub);
 	mbt_storage_memory_destroy(lm);
 	free(enc);
 }
@@ -114,7 +119,6 @@ run(int v2_only, const char *which)
 int
 main(void)
 {
-	struct mbt_dht_config hcfg = {.send_rate = 1000};
 	char p[300];
 
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -131,14 +135,11 @@ main(void)
 	put("d/sub/small", small, SMALL_LEN);
 
 	assert(mbt_ev_new_default(&ev) == 0);
-	hcfg.ev = ev;
-	assert(mbt_dht_new(&hub, &hcfg) == 0);
 
 	run(1, "v2");       /* v2-only: one swarm, the v2 hash */
 	run(0, "v2");       /* hybrid, found by its v2 hash */
 	run(0, "v1");       /* hybrid, found by its v1 hash */
 
-	mbt_dht_free(hub);
 	mbt_ev_destroy(ev);
 	snprintf(p, sizeof(p), "rm -rf %s", tmpdir);
 	assert(system(p) == 0);
