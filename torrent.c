@@ -120,6 +120,9 @@ struct pending_req {
 
 struct torrent_peer {
 	TAILQ_ENTRY(torrent_peer) entry;
+	/* On the gone list. entry stays as it was: a loop over peers that
+	 * removes this one goes on to the next. */
+	TAILQ_ENTRY(torrent_peer) gone_entry;
 	SLIST_HEAD(, piece_info) active_pieces; /* pieces currently assigned to this peer */
 	int active_count;      /* length of active_pieces */
 	struct mbt_peer *peer;
@@ -204,6 +207,9 @@ struct mbt_torrent {
 
 	/* Peers */
 	TAILQ_HEAD(peer_tailq, torrent_peer) peers;
+	/* Removed peers, freed at the next loop step or by mbt_torrent_free. */
+	struct peer_tailq gone;
+	struct mbt_ev_timer *gone_timer;
 	int peer_count;
 	int peers_with_avail; /* peers that have sent a bitfield or HAVE_ALL */
 
@@ -1123,18 +1129,31 @@ verify_tick(struct mbt_ev_timer *timer, void *arg)
 }
 
 static void
+torrent_gone_free(struct mbt_torrent *t)
+{
+	struct torrent_peer *tp;
+
+	while ((tp = TAILQ_FIRST(&t->gone)) != NULL) {
+		TAILQ_REMOVE(&t->gone, tp, gone_entry);
+		if (tp->peer)
+			mbt_peer_free(tp->peer);
+		while (!TAILQ_EMPTY(&tp->pending_sends)) {
+			struct pending_req *pr = TAILQ_FIRST(&tp->pending_sends);
+			TAILQ_REMOVE(&tp->pending_sends, pr, entry);
+			free(pr);
+		}
+		free(tp);
+	}
+}
+
+static void
 torrent_deferred_peer_free(struct mbt_ev_timer *timer, void *v)
 {
-	struct torrent_peer *tp = v;
+	struct mbt_torrent *t = v;
+
 	mbt_ev_timer_free(timer);
-	if (tp->peer)
-		mbt_peer_free(tp->peer);
-	while (!TAILQ_EMPTY(&tp->pending_sends)) {
-		struct pending_req *pr = TAILQ_FIRST(&tp->pending_sends);
-		TAILQ_REMOVE(&tp->pending_sends, pr, entry);
-		free(pr);
-	}
-	free(tp);
+	t->gone_timer = NULL;
+	torrent_gone_free(t);
 }
 
 static uint64_t
@@ -2611,8 +2630,9 @@ on_error(struct mbt_peer *p, int err, void *arg)
 		tp->failures += 5; /* prevent re-use */
 
 	/* Schedule deferred free */
-	struct mbt_ev_timer *dtimer = NULL;
-	mbt_ev_timer_new(t->ev, &dtimer, 0, torrent_deferred_peer_free, tp);
+	TAILQ_INSERT_TAIL(&t->gone, tp, gone_entry);
+	if (!t->gone_timer)
+		mbt_ev_timer_new(t->ev, &t->gone_timer, 0, torrent_deferred_peer_free, t);
 
 	t->peer_count--;
 }
@@ -3049,6 +3069,7 @@ mbt_torrent_new(struct mbt_torrent **out, struct mbt_torrent_config *cfg)
 
 	mbt_peerdb_init(&t->peerdb);
 	TAILQ_INIT(&t->peers);
+	TAILQ_INIT(&t->gone);
 
 	/* Start timeout scanner */
 	uint64_t timeout_interval = t->timers.request_timeout_ms > 0
@@ -3075,7 +3096,10 @@ mbt_torrent_free(struct mbt_torrent *t)
 	torrent_source_clear(t);
 	free(t->resume);
 
-	/* Free peers */
+	/* Free peers: the removed ones first, before their conns go. */
+	if (t->gone_timer)
+		mbt_ev_timer_free(t->gone_timer);
+	torrent_gone_free(t);
 	while (!TAILQ_EMPTY(&t->peers)) {
 		struct torrent_peer *tp = TAILQ_FIRST(&t->peers);
 		TAILQ_REMOVE(&t->peers, tp, entry);
