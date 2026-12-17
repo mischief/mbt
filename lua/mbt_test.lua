@@ -553,12 +553,12 @@ do
 		assert(b:send_raw("127.0.0.1", a:port(), "garbage"))
 		assert(#b:id() == 40)
 
-		-- close ends a query that gets no reply
+		-- a query to a closed node gets no reply, and waits
 		local silent = assert(mbt.dht())
 		local got
-		mbt.spawn(function() got = {b:query("127.0.0.1", silent:port() + 1, "ping")} end)
+		mbt.spawn(function() got = {b:query("127.0.0.1", silent:port(), "ping")} end)
 		silent:close()
-		mbt.sleep(1)
+		mbt.sleep(50)
 		assert(got == nil)
 
 		-- the peer store: one entry per address, newest kept, and it expires
