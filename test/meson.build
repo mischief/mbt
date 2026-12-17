@@ -135,7 +135,8 @@ test('tracker_retry', tracker_retry_test, timeout: 60)
 tracker_udp_resend_test = executable('tracker_udp_resend_test', 'tracker_udp_resend_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_udp_resend', tracker_udp_resend_test, timeout: 60)
 tracker_ip_test = executable('tracker_ip_test', 'tracker_ip_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
-test('tracker_ip', tracker_ip_test, timeout: 30)
+# tracker_ip and pcp both bind the PCP port on 127.0.0.1.
+test('tracker_ip', tracker_ip_test, timeout: 30, is_parallel: false)
 tracker_pace_test = executable('tracker_pace_test', 'tracker_pace_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_pace', tracker_pace_test, timeout: 60)
 tracker_burst_test = executable('tracker_burst_test', 'tracker_burst_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
@@ -190,7 +191,7 @@ tracker_shared_test = executable('tracker_shared_test', 'tracker_shared_test.c',
 test('tracker_shared', tracker_shared_test, timeout: 15)
 
 pcp_test = executable('pcp_test', 'pcp_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
-test('pcp', pcp_test, timeout: 10, suite: 'slow')
+test('pcp', pcp_test, timeout: 10, suite: 'slow', is_parallel: false)
 
 rarest_test = executable('rarest_test', 'rarest_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('rarest', rarest_test, timeout: 20)
