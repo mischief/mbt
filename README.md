@@ -49,6 +49,7 @@ Options:
 ```
 ./test.sh              # full suite: build, ASan, valgrind, symbol check
 ./test.sh libevent     # test with libevent backend
+./coverage.sh          # line, function and branch coverage, with gcovr
 ```
 
 ## Fuzzing

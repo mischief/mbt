@@ -202,7 +202,7 @@
 - [x] AFL fuzz targets: tracker replies (HTTP, UDP), tracker server requests (UDP, HTTP)
 - [ ] AFL fuzz targets: PCP and NAT-PMP replies, resume file
 - [x] Test suite in about 8 s: ms timers and short timeouts in tests
-- [ ] Code coverage report (meson coverage)
+- [x] Code coverage report (`coverage.sh`, meson coverage and gcovr)
 - [x] uTP tests over real loopback UDP (utp, utp_robust with rx-hook loss/reorder)
 - [x] Transport variants: swarm_utp_only / swarm_utp_mixed; e2e / e2e_utp / e2e_tcp
 - [x] Live interop tested against transmission (libutp) over uTP — handshake parsed
