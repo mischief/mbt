@@ -4,7 +4,7 @@
  *
  * Seeder A: has all pieces, responds normally.
  * Seeder B: has all pieces, never responds to requests (snubbed).
- * Leecher: snub_timeout=2s, should snub B and complete via A.
+ * Leecher: snub timeout of 2 s, should snub B and complete via A.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -105,7 +105,7 @@ int main(void)
 	struct mbt_storage_memory *memL = mbt_storage_memory_new();
 	struct mbt_session_config cfgL = {
 		.ev = ev, .default_storage = mbt_storage_memory_storage(memL), .listen_port = 0,
-		.timers = { .snub_timeout = 2, .request_timeout = 3 },
+		.timers = { .snub_timeout_ms = 2000, .request_timeout_ms = 3000 },
 	};
 	struct mbt_session *sL;
 	mbt_session_new(&sL, &cfgL);

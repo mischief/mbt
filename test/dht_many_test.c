@@ -180,7 +180,7 @@ test_busy_slots(uint16_t silent, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000, .max_lookups = 2},
-	    .timers = {.maintain_interval = 3600}};
+	    .timers = {.maintain_interval_ms = 3600000}};
 	struct mbt_dht *probe, *node;
 	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000,
 	    .node_timeout_ms = NODE_TIMEOUT_MS};
@@ -263,7 +263,7 @@ test_bootstrap_lookups(struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
-	    .timers = {.maintain_interval = 3600}};
+	    .timers = {.maintain_interval_ms = 3600000}};
 	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
 	struct sockaddr_in sin = {.sin_family = AF_INET};
 	socklen_t slen = sizeof(sin);
@@ -311,7 +311,7 @@ test_dht_retry(void)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
-	    .timers = {.maintain_interval = 1, .dht_retry = 1}};
+	    .timers = {.maintain_interval_ms = 100, .dht_retry_ms = 200}};
 	struct mbt_storage_memory *m = mbt_storage_memory_new();
 	struct sockaddr_in sin = {.sin_family = AF_INET};
 	socklen_t slen = sizeof(sin);
@@ -354,7 +354,7 @@ test_no_dht(int no_torrents)
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .dht_no_torrents = no_torrents,
 	    .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
-	    .timers = {.maintain_interval = 3600}};
+	    .timers = {.maintain_interval_ms = 3600000}};
 	struct mbt_storage_memory *m1 = mbt_storage_memory_new(), *m2 = mbt_storage_memory_new();
 	struct mbt_storage_memory *m3 = mbt_storage_memory_new();
 	struct sockaddr_in sin = {.sin_family = AF_INET};
@@ -429,7 +429,7 @@ test_user_share(uint16_t silent, struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000, .max_lookups = 4},
-	    .timers = {.maintain_interval = 1}};
+	    .timers = {.maintain_interval_ms = 200}};
 	struct mbt_dht *node;
 	struct mbt_dht_config ncfg = {.ev = ev, .send_rate = 1000,
 	    .node_timeout_ms = NODE_TIMEOUT_MS};
@@ -551,7 +551,7 @@ main(void)
 
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.node_timeout_ms = NODE_TIMEOUT_MS, .send_rate = 1000},
-	    .timers = {.maintain_interval = 1}};
+	    .timers = {.maintain_interval_ms = 200}};
 
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_lsd(s);

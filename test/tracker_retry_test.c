@@ -88,7 +88,7 @@ start(const char *name, const char *second)
 
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .http = fake_http,
 	    .default_storage = mbt_storage_memory_storage(mem),
-	    .timers = {.announce_retry = 1, .tracker_min_interval = 1}};
+	    .timers = {.announce_retry_ms = 200, .tracker_min_interval_ms = 1000}};
 
 	calls_a = calls_b = started_a = 0;
 	assert(mbt_session_new(&s, &cfg) == 0);
@@ -102,13 +102,22 @@ start(const char *name, const char *second)
 	return s;
 }
 
-/* Run for secs, or until tracker a has seen want calls. */
-static void
-run(int secs, int want)
+static uint64_t
+now_ms(void)
 {
-	time_t end = time(NULL) + secs;
+	struct timespec ts;
 
-	while (time(NULL) < end && (want == 0 || calls_a < want))
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
+/* Run for ms, or until tracker a has seen want calls. */
+static void
+run(int ms, int want)
+{
+	uint64_t end = now_ms() + (uint64_t)ms;
+
+	while (now_ms() < end && (want == 0 || calls_a < want))
 		mbt_ev_step(ev, 10);
 }
 
@@ -121,11 +130,11 @@ test_first_announce(void)
 	memset(script, 0, sizeof(script));
 	script[2] = script[3] = REPLY_900;
 	s = start("first", NULL);
-	run(10, 3);
+	run(10000, 3);
 	assert(calls_a == 3);
 	assert(started_a == 3);
 	/* A success ends the retries. */
-	run(2, 0);
+	run(1000, 0);
 	assert(calls_a == 3);
 	mbt_session_free(s);
 	mbt_storage_memory_destroy(mem);
@@ -142,7 +151,7 @@ test_later_failure(void)
 	script[2] = script[3] = REPLY_900;
 	s = start("later", NULL);
 	/* tracker_min_interval 1 lets the reply of 1 s set the pace. */
-	run(4, 3);
+	run(4000, 3);
 	assert(calls_a == 3);
 	assert(started_a == 1);
 	mbt_session_free(s);
@@ -157,7 +166,7 @@ test_dead_tracker(void)
 
 	memset(script, 0, sizeof(script));
 	s = start("dead", "http://b.invalid/announce");
-	run(3, 0);
+	run(1000, 0);
 	assert(calls_a == 1);
 	assert(calls_b == 1);
 	mbt_session_free(s);
@@ -186,7 +195,7 @@ test_magnet_left(void)
 	assert(mbt_session_add_magnet(s, "magnet:?xt=urn:btih:"
 	    "0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2Fa.invalid%2Fannounce",
 	    NULL, NULL) == 0);
-	run(3, 1);
+	run(3000, 1);
 	assert(calls_a == 1);
 	assert(strstr(last_url, "&left=") && !strstr(last_url, "&left=0&"));
 	mbt_session_free(s);

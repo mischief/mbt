@@ -18,7 +18,7 @@ end
 local function check()
 	local node <close> = assert(mbt.dht{port = 0})
 	local boot = {"127.0.0.1:" .. node:port()}
-	local timers = {maintain_interval = 1}
+	local timers = {maintain_interval_ms = 1000}
 	local one = assert(mbt.session{dir = tmp .. "/one", port = 0, dht = true,
 	    dht_bootstrap = boot, timers = timers})
 	local two = assert(mbt.session{dir = tmp .. "/two", port = 0, dht = true,

@@ -123,7 +123,7 @@
 .Ft void
 .Fn mbt_peer_set_our_listen_port "struct mbt_peer *p" "uint16_t port"
 .Ft void
-.Fn mbt_peer_set_keepalive "struct mbt_peer *p" "int sec"
+.Fn mbt_peer_set_keepalive "struct mbt_peer *p" "int ms"
 .Sh DESCRIPTION
 A peer represents the local end of a BitTorrent wire protocol connection.
 It drives the state machine from handshake through active data exchange,
@@ -213,13 +213,13 @@ relevant state becomes available.
 .Pp
 .Fn mbt_peer_set_keepalive
 sends the first keepalive
-.Fa sec
-seconds from now, and then one each
-.Fa sec
-/ 2 seconds.
-The default is 120.
+.Fa ms
+milliseconds from now, and then one each
+.Fa ms
+/ 2 milliseconds.
+The default is 120000.
 The torrent sets it from
-.Fa keepalive_interval ,
+.Fa keepalive_interval_ms ,
 see TIMERS in
 .Xr mbt_session 3 .
 .Sh RETURN VALUES

@@ -89,7 +89,7 @@ int main(int argc, char *argv[])
 	int use_tracker = 0;
 	int disable_tcp = 0;
 	int disable_utp = 0;
-	int choke_interval = 0;  /* 0 = library default (10s) */
+	int choke_interval = 0;  /* seconds; 0 = library default (10 s) */
 	int utp_window = 0;      /* 0 = library default (32 pkts) */
 
 	static struct option longopts[] = {
@@ -209,7 +209,7 @@ int main(int argc, char *argv[])
 		struct mbt_session_config cfg = {
 			.ev = ev, .default_storage = mbt_storage_memory_storage(smem[i]), .listen_port = 0,
 			.max_peers = num_leechers + num_seeders,
-			.timers = { .tracker_interval = 2, .request_timeout = 2, .choke_interval = choke_interval }, .utp = {.window_pkts = utp_window},
+			.timers = { .tracker_interval_ms = 2000, .request_timeout_ms = 2000, .choke_interval_ms = choke_interval * 1000 }, .utp = {.window_pkts = utp_window},
 			.disable_tcp = disable_tcp,
 			.disable_utp = disable_utp,
 		};
@@ -237,7 +237,7 @@ int main(int argc, char *argv[])
 		lmem[i] = mbt_storage_memory_new();
 		struct mbt_session_config cfg = {
 			.ev = ev, .default_storage = mbt_storage_memory_storage(lmem[i]), .listen_port = 0,
-			.timers = { .tracker_interval = 2, .request_timeout = 2, .choke_interval = choke_interval }, .utp = {.window_pkts = utp_window},
+			.timers = { .tracker_interval_ms = 2000, .request_timeout_ms = 2000, .choke_interval_ms = choke_interval * 1000 }, .utp = {.window_pkts = utp_window},
 			.disable_tcp = disable_tcp,
 			.disable_utp = disable_utp,
 		};

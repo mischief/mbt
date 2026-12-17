@@ -174,7 +174,7 @@ make_torrent(size_t *len, char hex[41])
 }
 
 static struct mbt_session *
-leecher(struct mbt_storage_memory *mem, int maintain, const char *hex,
+leecher(struct mbt_storage_memory *mem, int maintain_ms, const char *hex,
         uint16_t relay_port, struct firewall *fw)
 {
 	struct mbt_session_config cfg = {
@@ -183,7 +183,7 @@ leecher(struct mbt_storage_memory *mem, int maintain, const char *hex,
 		.listen_port = 0,
 		.disable_tcp = 1,
 		.max_peers = 10,
-		.timers = { .pex_interval = 1, .maintain_interval = maintain },
+		.timers = { .pex_interval_ms = 200, .maintain_interval_ms = maintain_ms },
 	};
 	struct mbt_session *s;
 	char magnet[256];
@@ -219,7 +219,7 @@ main(int argc, char **argv)
 		.listen_port = 0,
 		.disable_tcp = 1,
 		.max_peers = 10,
-		.timers = { .pex_interval = 1, .maintain_interval = 1 },
+		.timers = { .pex_interval_ms = 200, .maintain_interval_ms = 200 },
 		.upload_rate = 32 * 1024,
 	};
 	struct mbt_session *r;
@@ -231,8 +231,8 @@ main(int argc, char **argv)
 	struct mbt_storage_memory *amem = mbt_storage_memory_new();
 	struct mbt_storage_memory *cmem = mbt_storage_memory_new();
 	/* C first, with dialing from its peer list effectively off */
-	struct mbt_session *c = leecher(cmem, 3600, hex, rport, &fwc);
-	struct mbt_session *a = leecher(amem, 1, hex, rport, &fwa);
+	struct mbt_session *c = leecher(cmem, 3600000, hex, rport, &fwc);
+	struct mbt_session *a = leecher(amem, 200, hex, rport, &fwa);
 	uint16_t pa = mbt_session_listen_port(a), pc = mbt_session_listen_port(c);
 	fwc.watch_port = pa;   /* C's SYNs to A can only come from a holepunch */
 	fprintf(stderr, "holepunch_swarm: R=%hu A=%hu C=%hu\n", rport, pa, pc);

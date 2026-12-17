@@ -119,7 +119,7 @@ int
 main(void)
 {
 	struct mbt_infohash *ih;
-	struct mbt_session_config cfg = {.disable_utp = 1, .timers = {.accept_timeout = 1}};
+	struct mbt_session_config cfg = {.disable_utp = 1, .timers = {.accept_timeout_ms = 1000}};
 
 	for (int i = 0; i < 20; i++)
 		hash_bytes[i] = 0xab;

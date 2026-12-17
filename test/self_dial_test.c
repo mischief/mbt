@@ -65,7 +65,7 @@ one(int disable_tcp, int disable_utp, const char *name)
 		.listen_port = 0,
 		.disable_tcp = disable_tcp,
 		.disable_utp = disable_utp,
-		.timers = { .maintain_interval = 1 },
+		.timers = { .maintain_interval_ms = 1000 },
 	};
 	struct mbt_session *s;
 	struct mbt_infohash *ih;

@@ -120,8 +120,8 @@ local function check()
 	-- Each of these reaches the binding: a negative value is an error.
 	assert(not pcall(mbt.dht, {port = 0, query_timeout_ms = -1}))
 	assert(not pcall(mbt.session, {dht_query_timeout_ms = -1}))
-	for _, t in ipairs({"accept_timeout", "announce_retry", "dht_retry",
-	    "tracker_min_interval"}) do
+	for _, t in ipairs({"accept_timeout_ms", "announce_retry_ms", "dht_retry_ms",
+	    "tracker_min_interval_ms"}) do
 		assert(not pcall(mbt.session, {timers = {[t] = -1}}), t)
 		assert(mbt.session{timers = {[t] = 1}}):close()
 	end

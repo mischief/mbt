@@ -68,7 +68,7 @@ main(void)
 {
 	char path[] = "/tmp/mbt_choke_XXXXXX";
 	struct mbt_storage_memory *m = mbt_storage_memory_new();
-	struct mbt_session_config cfg = {.disable_utp = 1, .timers = {.choke_interval = 1, .keepalive_interval = 2},
+	struct mbt_session_config cfg = {.disable_utp = 1, .timers = {.choke_interval_ms = 1000, .keepalive_interval_ms = 2000},
 	    .default_storage = mbt_storage_memory_storage(m)};
 	struct mbt_session *s;
 	struct mbt_torrent *t;

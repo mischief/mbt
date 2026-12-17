@@ -226,8 +226,8 @@ torrent_for(uint8_t mode, struct mbt_torrent **out, struct mbt_infohash **ih,
 	static const uint8_t peer_id[21] = "-FZ0001-fuzzfuzzfuzz";
 	/* Session defaults. The timers run only at a tick record. */
 	struct mbt_torrent_config cfg = { .ev = ev, .peer_id = peer_id,
-		.timers = { .maintain_interval = 5, .choke_interval = 10, .pex_interval = 60,
-			    .request_timeout = 15, .keepalive_interval = 120, .snub_timeout = 60 } };
+		.timers = { .maintain_interval_ms = 5000, .choke_interval_ms = 10000, .pex_interval_ms = 60000,
+			    .request_timeout_ms = 15000, .keepalive_interval_ms = 120000, .snub_timeout_ms = 60000 } };
 	const char *hex = "abababababababababababababababababababab";
 	struct mbt_torrent *t = NULL;
 

@@ -37,7 +37,7 @@ new_session(struct mbt_storage_memory *m)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1,
 	    .default_storage = mbt_storage_memory_storage(m),
-	    .timers = {.choke_interval = 1}};
+	    .timers = {.choke_interval_ms = 1000}};
 	struct mbt_session *s;
 
 	assert(mbt_session_new(&s, &cfg) == 0);

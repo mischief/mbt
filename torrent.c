@@ -1162,7 +1162,7 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 {
 	struct mbt_torrent *t = v;
 	uint64_t now = now_usec();
-	uint64_t deadline = (uint64_t)t->timers.request_timeout * 1000000;
+	uint64_t deadline = (uint64_t)t->timers.request_timeout_ms * 1000;
 	int reset_count = 0;
 
 	if (t->piece_count == 0) {
@@ -1175,7 +1175,7 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 		 * wedged: drop metadata-capable peers (penalize so they aren't
 		 * immediately re-dialed) so the maintainer can try a different source. */
 		if (t->metadata_len > 0 && t->metadata_have < t->metadata_len) {
-			uint64_t stall = (uint64_t)t->timers.snub_timeout * 1000000;
+			uint64_t stall = (uint64_t)t->timers.snub_timeout_ms * 1000;
 			int stalled = t->metadata_last_progress &&
 			              now - t->metadata_last_progress >= stall;
 			struct mbt_peer *drop[16]; int ndrop = 0;
@@ -1186,9 +1186,9 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 				if (mbt_peer_metadata_size(mtp->peer) == 0) continue;
 				if (stalled && ndrop < 16) {
 					mbt_log_debug(MBT_LOG_TORRENT,
-					    "%s:%hu: dropping metadata peer (no progress for %ds)",
+					    "%s:%hu: dropping metadata peer (no progress for %d ms)",
 					    mbt_peer_addr(mtp->peer), mbt_peer_conn_port(mtp->peer),
-					    t->timers.snub_timeout);
+					    t->timers.snub_timeout_ms);
 					mtp->failures += 5;
 					drop[ndrop++] = mtp->peer;
 				} else if (!driven) {
@@ -1272,7 +1272,7 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 			time_t last_exchange = tp->last_sent > tp->last_recv ? tp->last_sent : tp->last_recv;
 			if (tp->outstanding == 0 &&
 			    (!idle_bf || mbt_bitmap_count(idle_bf) == 0) &&
-			    now_t - last_exchange >= t->timers.snub_timeout &&
+			    (int64_t)(now_t - last_exchange) * 1000 >= t->timers.snub_timeout_ms &&
 			    idle_drop_n < 16) {
 				mbt_log_debug(MBT_LOG_TORRENT, "%s:%hu: disconnecting idle 0%% peer",
 				              mbt_peer_addr(tp->peer), mbt_peer_conn_port(tp->peer));
@@ -1292,12 +1292,12 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 			 * no way back, since un-snub only happens on piece arrival but
 			 * snubbed peers are never re-requested). */
 			if (tp->outstanding > 0 && !mbt_peer_choked(tp->peer) &&
-			    now_t - tp->last_recv >= t->timers.snub_timeout) {
+			    (int64_t)(now_t - tp->last_recv) * 1000 >= t->timers.snub_timeout_ms) {
 				tp->snubbed = 1;
 				tp->snubbed_at = now_t;
-				mbt_log_debug(MBT_LOG_TORRENT, "%s:%hu: snubbed (no response, no data for %ds)",
+				mbt_log_debug(MBT_LOG_TORRENT, "%s:%hu: snubbed (no response, no data for %d ms)",
 				              mbt_peer_addr(tp->peer), mbt_peer_conn_port(tp->peer),
-				              t->timers.snub_timeout);
+				              t->timers.snub_timeout_ms);
 				/* Cancel outstanding requests and release owned pieces */
 				{
 					struct piece_info *spi, *snpi;
@@ -1344,8 +1344,8 @@ torrent_timeout_cb(struct mbt_ev_timer *timer, void *v)
 	}
 
 reschedule:
-	mbt_ev_timer_mod(timer, t->timers.request_timeout > 0
-	    ? (uint64_t)t->timers.request_timeout * 1000000ULL
+	mbt_ev_timer_mod(timer, t->timers.request_timeout_ms > 0
+	    ? (uint64_t)t->timers.request_timeout_ms * 1000ULL
 	    : 5 * 1000000ULL);
 }
 
@@ -1432,7 +1432,7 @@ torrent_pex_cb(struct mbt_ev_timer *timer, void *v)
 	free(enc);
 
 done:
-	mbt_ev_timer_mod(timer, (uint64_t)t->timers.pex_interval * 1000000ULL);
+	mbt_ev_timer_mod(timer, (uint64_t)t->timers.pex_interval_ms * 1000ULL);
 }
 
 /* --- Choking algorithm (BEP 3) --- */
@@ -1527,7 +1527,7 @@ torrent_choke_cb(struct mbt_ev_timer *timer, void *v)
 		}
 	}
 
-	mbt_ev_timer_mod(timer, (uint64_t)t->timers.choke_interval * 1000000ULL);
+	mbt_ev_timer_mod(timer, (uint64_t)t->timers.choke_interval_ms * 1000ULL);
 }
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
@@ -3051,12 +3051,12 @@ mbt_torrent_new(struct mbt_torrent **out, struct mbt_torrent_config *cfg)
 	TAILQ_INIT(&t->peers);
 
 	/* Start timeout scanner */
-	uint64_t timeout_interval = t->timers.request_timeout > 0
-	    ? (uint64_t)t->timers.request_timeout * 1000000ULL
+	uint64_t timeout_interval = t->timers.request_timeout_ms > 0
+	    ? (uint64_t)t->timers.request_timeout_ms * 1000ULL
 	    : 5 * 1000000ULL;
 	mbt_ev_timer_new(t->ev, &t->timeout_timer, timeout_interval, torrent_timeout_cb, t);
-	mbt_ev_timer_new(t->ev, &t->choke_timer, (uint64_t)t->timers.choke_interval * 1000000ULL, torrent_choke_cb, t);
-	mbt_ev_timer_new(t->ev, &t->pex_timer, (uint64_t)t->timers.pex_interval * 1000000ULL, torrent_pex_cb, t);
+	mbt_ev_timer_new(t->ev, &t->choke_timer, (uint64_t)t->timers.choke_interval_ms * 1000ULL, torrent_choke_cb, t);
+	mbt_ev_timer_new(t->ev, &t->pex_timer, (uint64_t)t->timers.pex_interval_ms * 1000ULL, torrent_pex_cb, t);
 
 	*out = t;
 	return 0;
@@ -3693,7 +3693,7 @@ torrent_add_peer_ih(struct mbt_torrent *t, struct mbt_conn *conn, enum mbt_peer_
 		free(tp);
 		return rv;
 	}
-	mbt_peer_set_keepalive(peer, t->timers.keepalive_interval);
+	mbt_peer_set_keepalive(peer, t->timers.keepalive_interval_ms);
 
 	mbt_peer_set_our_metadata_size(peer, t->metadata_len);
 	if (mbt_session_reqq(t->session) > 0)
@@ -3746,7 +3746,7 @@ torrent_add_peer_incoming_ih(struct mbt_torrent *t, struct mbt_conn *conn,
 		free(tp);
 		return rv;
 	}
-	mbt_peer_set_keepalive(peer, t->timers.keepalive_interval);
+	mbt_peer_set_keepalive(peer, t->timers.keepalive_interval_ms);
 
 	tp->peer    = peer;
 	tp->torrent = t;

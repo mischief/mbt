@@ -69,7 +69,7 @@ int main(void)
 	mbt_storage_memory_put_file(mem1, 0, data, TOTAL_LEN);
 	struct mbt_session_config cfg1 = {
 		.ev = ev, .default_storage = mbt_storage_memory_storage(mem1), .listen_port = 0,
-		.timers = { .choke_interval = 1 }, /* fast choke for test */
+		.timers = { .choke_interval_ms = 1000 }, /* fast choke for test */
 	};
 	struct mbt_session *s1;
 	rv = mbt_session_new(&s1, &cfg1); assert(rv == 0);
@@ -83,7 +83,7 @@ int main(void)
 	mbt_storage_memory_put_file(mem2, 0, data, TOTAL_LEN);
 	struct mbt_session_config cfg2 = {
 		.ev = ev, .default_storage = mbt_storage_memory_storage(mem2), .listen_port = 0,
-		.timers = { .choke_interval = 1 },
+		.timers = { .choke_interval_ms = 1000 },
 	};
 	struct mbt_session *s2;
 	rv = mbt_session_new(&s2, &cfg2); assert(rv == 0);

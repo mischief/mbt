@@ -81,7 +81,7 @@ int main(int argc, char *argv[])
 
 	mbt_ev_new_default(&ev);
 
-	/* Seeder: pex_interval=1s, maintain_interval=1s so connects fire quickly */
+	/* Seeder: pex and maintain intervals of 1 s so connects fire quickly */
 	struct mbt_storage_memory *smem = mbt_storage_memory_new();
 	mbt_storage_memory_put_file(smem, 0, data, TOTAL_LEN);
 	struct mbt_session_config scfg = {
@@ -89,7 +89,7 @@ int main(int argc, char *argv[])
 		.default_storage = mbt_storage_memory_storage(smem),
 		.listen_port = 0,
 		.max_peers = 10,
-		.timers = { .pex_interval = 1, .maintain_interval = 1 },
+		.timers = { .pex_interval_ms = 1000, .maintain_interval_ms = 1000 },
 		.upload_rate = 256 * 1024, /* 256 KB/s: 2MB takes ~8s, PEX fires at 1s */
 	};
 	struct mbt_session *seeder;
@@ -104,7 +104,7 @@ int main(int argc, char *argv[])
 		.default_storage = mbt_storage_memory_storage(bmem),
 		.listen_port = 0,
 		.max_peers = 10,
-		.timers = { .pex_interval = 1, .maintain_interval = 1 },
+		.timers = { .pex_interval_ms = 1000, .maintain_interval_ms = 1000 },
 	};
 	struct mbt_session *leecher_b;
 	mbt_session_new(&leecher_b, &bcfg);
@@ -121,7 +121,7 @@ int main(int argc, char *argv[])
 		.default_storage = mbt_storage_memory_storage(cmem),
 		.listen_port = 0,
 		.max_peers = 10,
-		.timers = { .pex_interval = 1, .maintain_interval = 1 },
+		.timers = { .pex_interval_ms = 1000, .maintain_interval_ms = 1000 },
 	};
 	struct mbt_session *leecher_c;
 	mbt_session_new(&leecher_c, &ccfg);

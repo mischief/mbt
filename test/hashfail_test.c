@@ -119,7 +119,7 @@ int main(void)
 	struct mbt_storage_memory *memL = mbt_storage_memory_new();
 	struct mbt_session_config cfgL = {
 		.ev = ev, .default_storage = mbt_storage_memory_storage(memL), .listen_port = 0,
-		.timers = { .request_timeout = 5 },
+		.timers = { .request_timeout_ms = 5000 },
 	};
 	struct mbt_session *sL;
 	mbt_session_new(&sL, &cfgL);

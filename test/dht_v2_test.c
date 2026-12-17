@@ -48,7 +48,7 @@ new_session(struct mbt_storage *st)
 {
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1, .dht_no_bootstrap = 1,
 	    .default_storage = st, .dht = {.send_rate = 1000},
-	    .timers = {.maintain_interval = 1, .dht_retry = 1}};
+	    .timers = {.maintain_interval_ms = 1000, .dht_retry_ms = 1000}};
 	struct mbt_session *s;
 
 	assert(mbt_session_new(&s, &cfg) == 0);

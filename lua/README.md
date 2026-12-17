@@ -96,7 +96,7 @@ removed torrent.
     `stall_timeout_ms` of `struct mbt_utp_config`.
   - `http`: default true in builds with libcurl. false stops HTTP and HTTPS
     trackers.
-  - `timers`: a table with the fields of `struct mbt_timers`, in seconds. See
+  - `timers`: a table with the fields of `struct mbt_timers`, in milliseconds. See
     TIMERS in mbt_session(3).
   - `on_complete`: `function(torrent)`. It runs in its own coroutine.
   - `on_error`: `function(torrent, message, errno)`, for a storage or

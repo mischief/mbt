@@ -71,9 +71,9 @@ struct session_torrent {
 	uint32_t fallback_mask;  /* trackers[i] came from the fallback list */
 	struct mbt_ev_timer *reannounce_timer;
 	int announce_interval;
-	time_t last_dht_lookup;
-	time_t last_dht_announce;
-	time_t announce_lookup;  /* a lookup for the next announce started here */
+	uint64_t last_dht_lookup;   /* ms, session_now_ms */
+	uint64_t last_dht_announce;
+	uint64_t announce_lookup;   /* a lookup for the next announce started here */
 	int dht_want;            /* DHT_WANT_ bits; nonzero while on a dht_queue */
 	int dht_class;           /* DHT_Q_ index of that queue */
 	int no_dht;              /* the session runs no DHT lookup for it */
@@ -389,6 +389,13 @@ session_now_usec(void)
 	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)ts.tv_nsec / 1000ULL + 1;
 }
 
+/* Never 0, so 0 can mean "not yet". */
+static uint64_t
+session_now_ms(void)
+{
+	return session_now_usec() / 1000 + 1;
+}
+
 /*
  * Time between LSD packets, in usec: five per interval, at most the one a
  * minute of BEP 14. Below lsd_interval 5, only for tests, it goes to 200 ms.
@@ -399,7 +406,7 @@ session_now_usec(void)
 static uint64_t
 session_lsd_tick(const struct mbt_session *s)
 {
-	uint64_t tick = (uint64_t)s->timers.lsd_interval * 1000000ULL / 5;
+	uint64_t tick = (uint64_t)s->timers.lsd_interval_ms * 1000ULL / 5;
 
 	if (tick < LSD_TICK_MIN_US)
 		return LSD_TICK_MIN_US;
@@ -422,7 +429,7 @@ session_lsd_announce_cb(struct mbt_ev_timer *timer, void *v)
 	int pick_idx[LSD_BATCH];
 	int n = 0, count = 0, i;
 	uint64_t now = session_now_usec();
-	uint64_t period = (uint64_t)s->timers.lsd_interval * 1000000ULL;
+	uint64_t period = (uint64_t)s->timers.lsd_interval_ms * 1000ULL;
 
 	s->lsd_soon = 0;
 	if (!s->lsd || s->listen_port == 0)
@@ -560,10 +567,10 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 
 		/* An incomplete torrent looks up peers on the DHT again. */
 		if (s->dht && !mbt_torrent_complete(st->torrent) && session_dht_for(st)) {
-			time_t now = time(NULL);
+			uint64_t now = session_now_ms();
 			/* Look up again soon while few peers, else at dht_refresh. */
-			int interval = mbt_torrent_peer_count(st->torrent) < 5 ? s->timers.dht_retry :
-			               s->timers.dht_refresh;
+			uint64_t interval = (uint64_t)(mbt_torrent_peer_count(st->torrent) < 5 ?
+			    s->timers.dht_retry_ms : s->timers.dht_refresh_ms);
 			if (now - st->last_dht_lookup >= interval) {
 				st->last_dht_lookup = now;
 				session_dht_request(s, st, DHT_WANT_PEERS);
@@ -573,10 +580,10 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 		/* DHT announce: tell the network we have this torrent (every 15 min) */
 		if (s->dht && mbt_torrent_have_count(st->torrent) > 0 &&
 		    session_dht_for(st)) {
-			time_t now = time(NULL);
+			uint64_t now = session_now_ms();
 
 			/* An announce needs fresh tokens, so it follows a lookup. */
-			if (now - st->last_dht_announce >= s->timers.dht_refresh &&
+			if (now - st->last_dht_announce >= (uint64_t)s->timers.dht_refresh_ms &&
 			    st->announce_lookup == 0) {
 				st->announce_lookup = now;
 				session_dht_request(s, st, DHT_WANT_ANNOUNCE);
@@ -584,7 +591,7 @@ session_maintain_cb(struct mbt_ev_timer *timer, void *v)
 		}
 	}
 
-	mbt_ev_timer_mod(timer, (uint64_t)s->timers.maintain_interval * 1000000ULL);
+	mbt_ev_timer_mod(timer, (uint64_t)s->timers.maintain_interval_ms * 1000ULL);
 }
 
 static void session_generate_peer_id(uint8_t *id);
@@ -1045,7 +1052,7 @@ pending_utp_timeout(struct mbt_ev_timer *timer, void *v)
 static uint64_t
 session_accept_usec(const struct mbt_session *s)
 {
-	return (uint64_t)s->timers.accept_timeout * 1000000ULL;
+	return (uint64_t)s->timers.accept_timeout_ms * 1000ULL;
 }
 
 /* MSE: find the torrent with SHA1("req2" + infohash) == hash. */
@@ -1436,20 +1443,20 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	if (cfg->download_rate)
 		mbt_ratelimit_new(&s->download_limit, cfg->download_rate, 0);
 	/* Apply defaults for zero values */
-	if (!s->timers.maintain_interval) s->timers.maintain_interval = 5;
-	if (!s->timers.choke_interval) s->timers.choke_interval = 10;
-	if (!s->timers.pex_interval) s->timers.pex_interval = 60;
-	if (!s->timers.request_timeout) s->timers.request_timeout = 15;
-	if (!s->timers.keepalive_interval) s->timers.keepalive_interval = 120;
-	if (!s->timers.snub_timeout) s->timers.snub_timeout = 60;
-	if (!s->timers.dht_refresh) s->timers.dht_refresh = 900;
-	if (!s->timers.lsd_interval) s->timers.lsd_interval = 300;
-	if (!s->timers.tracker_interval) s->timers.tracker_interval = 1800;
-	if (!s->timers.connect_timeout) s->timers.connect_timeout = 10;
-	if (!s->timers.accept_timeout) s->timers.accept_timeout = 30;
-	if (!s->timers.announce_retry) s->timers.announce_retry = 5;
-	if (!s->timers.dht_retry) s->timers.dht_retry = 10;
-	if (!s->timers.tracker_min_interval) s->timers.tracker_min_interval = 5;
+	if (!s->timers.maintain_interval_ms) s->timers.maintain_interval_ms = 5000;
+	if (!s->timers.choke_interval_ms) s->timers.choke_interval_ms = 10000;
+	if (!s->timers.pex_interval_ms) s->timers.pex_interval_ms = 60000;
+	if (!s->timers.request_timeout_ms) s->timers.request_timeout_ms = 15000;
+	if (!s->timers.keepalive_interval_ms) s->timers.keepalive_interval_ms = 120000;
+	if (!s->timers.snub_timeout_ms) s->timers.snub_timeout_ms = 60000;
+	if (!s->timers.dht_refresh_ms) s->timers.dht_refresh_ms = 900000;
+	if (!s->timers.lsd_interval_ms) s->timers.lsd_interval_ms = 300000;
+	if (!s->timers.tracker_interval_ms) s->timers.tracker_interval_ms = 1800000;
+	if (!s->timers.connect_timeout_ms) s->timers.connect_timeout_ms = 10000;
+	if (!s->timers.accept_timeout_ms) s->timers.accept_timeout_ms = 30000;
+	if (!s->timers.announce_retry_ms) s->timers.announce_retry_ms = 5000;
+	if (!s->timers.dht_retry_ms) s->timers.dht_retry_ms = 10000;
+	if (!s->timers.tracker_min_interval_ms) s->timers.tracker_min_interval_ms = 5000;
 	s->max_peers = cfg->max_peers ? cfg->max_peers : 30;
 	s->max_connections = cfg->max_connections > 0 ? cfg->max_connections : 0;
 	s->max_pieces_per_peer = cfg->max_pieces_per_peer ? cfg->max_pieces_per_peer : 4;
@@ -1514,7 +1521,7 @@ mbt_session_new(struct mbt_session **out, struct mbt_session_config *cfg)
 	}
 
 	/* Maintenance timer: refill peers from pool every 5s */
-	mbt_ev_timer_new(s->ev, &s->maintain_timer, (uint64_t)s->timers.maintain_interval * 1000000ULL, session_maintain_cb, s);
+	mbt_ev_timer_new(s->ev, &s->maintain_timer, (uint64_t)s->timers.maintain_interval_ms * 1000ULL, session_maintain_cb, s);
 
 	/* Listen socket for incoming peers */
 	int lrv = session_listen(s);
@@ -1833,7 +1840,7 @@ dht_done_cb(int err, int peers, int announced, void *arg)
 		if (st) {
 			st->announce_lookup = 0;
 			if (announced > 0)
-				st->last_dht_announce = time(NULL);
+				st->last_dht_announce = session_now_ms();
 		}
 	}
 	mbt_infohash_unref(ctx->ih);
@@ -2449,14 +2456,15 @@ session_tracker_done_cb(struct mbt_infohash *ih, int err, int interval, void *ar
 	}
 	if (st && interval > 0 && !st->stop_sent) {
 		/* Use configured interval if shorter than server's */
-		if (s->timers.tracker_interval > 0 && s->timers.tracker_interval < interval)
-			interval = s->timers.tracker_interval;
-		if (interval < s->timers.tracker_min_interval)
-			interval = s->timers.tracker_min_interval;
-		if (interval > 3600) interval = 3600;
-		st->announce_interval = interval;
+		uint64_t ms = (uint64_t)interval * 1000;
+		if (s->timers.tracker_interval_ms > 0 && (uint64_t)s->timers.tracker_interval_ms < ms)
+			ms = (uint64_t)s->timers.tracker_interval_ms;
+		if (ms < (uint64_t)s->timers.tracker_min_interval_ms)
+			ms = (uint64_t)s->timers.tracker_min_interval_ms;
+		if (ms > 3600 * 1000) ms = 3600 * 1000;
+		st->announce_interval = (int)((ms + 999) / 1000);
 		/* Add jitter: 75%-125% of interval to prevent thundering herd */
-		uint64_t base = (uint64_t)interval * 1000000ULL;
+		uint64_t base = ms * 1000;
 		uint64_t jitter = base / 4;
 		uint64_t delay = base - jitter / 2 + arc4random_uniform(jitter);
 		session_reannounce_arm(s, st, delay);
@@ -2644,7 +2652,7 @@ session_announce_now(struct mbt_session *s, struct session_torrent *st)
 	st->announce_settled = 0;
 	if (st->announce_backoff.initial_us == 0)
 		mbt_backoff_init(&st->announce_backoff,
-		                 (uint64_t)s->timers.announce_retry * 1000000ULL,
+		                 (uint64_t)s->timers.announce_retry_ms * 1000ULL,
 		                 ANNOUNCE_RETRY_MAX_USEC, 200, 25);
 
 	/* With no metadata, the size is not known. left 0 tells the tracker we
@@ -3498,7 +3506,8 @@ session_hairpin_check(struct mbt_session *s, const char *addr, bool *probe)
 		e->hairpin = HAIRPIN_UNKNOWN;
 	if (e->hairpin == HAIRPIN_UNKNOWN) {
 		e->hairpin = HAIRPIN_PROBING;
-		e->until = now + (time_t)s->timers.connect_timeout + HAIRPIN_PROBE_SLACK_SEC;
+		e->until = now + (time_t)(s->timers.connect_timeout_ms / 1000) + 1 +
+		           HAIRPIN_PROBE_SLACK_SEC;
 		*probe = true;
 		return 0;
 	}
@@ -3736,7 +3745,7 @@ mbt_session_add_peer(struct mbt_session *s, struct mbt_infohash *ih,
 	mbt_log_debug(MBT_LOG_SESSION, "pending connect registered for %s:%hu", addr, port);
 
 	/* 10s connect timeout */
-	mbt_ev_timer_new(s->ev, &pc->timeout, (uint64_t)s->timers.connect_timeout * 1000000ULL, pending_connect_timeout, pc);
+	mbt_ev_timer_new(s->ev, &pc->timeout, (uint64_t)s->timers.connect_timeout_ms * 1000ULL, pending_connect_timeout, pc);
 
 	STAILQ_INSERT_TAIL(&s->pending, pc, next);
 	return 0;

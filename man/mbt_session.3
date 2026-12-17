@@ -444,6 +444,8 @@ them.
 .Fa dht_no_torrents
 is set in
 .Vt struct mbt_session_config .
+With the session lookups off, the caller can still use the node from
+.Fn mbt_session_dht .
 .Pp
 The
 .Fa utp
@@ -466,60 +468,58 @@ ends a socket that gets no ack progress for that long; 0 for the default of
 fails with
 .Er EINVAL
 for a value out of range.
-With the session lookups off, the caller can still use the node from
-.Fn mbt_session_dht .
 .Sh TIMERS
 .Fa cfg->timers
 is a
 .Vt struct mbt_timers .
-Each field is in seconds, and 0 takes the default.
+Each field is in milliseconds, and 0 takes the default.
 Short values suit tests and LAN use.
-.Bl -tag -width tracker_min_interval
-.It Fa maintain_interval
+.Bl -tag -width tracker_min_interval_ms
+.It Fa maintain_interval_ms
 The maintenance pass: dials, DHT lookups and announces.
-Default 5.
-.It Fa choke_interval
+Default 5000.
+.It Fa choke_interval_ms
 The choke round, which picks the peers to unchoke.
-Default 10.
-.It Fa pex_interval
+Default 10000.
+.It Fa pex_interval_ms
 PEX messages to each peer.
-Default 60.
-.It Fa request_timeout
+Default 60000.
+.It Fa request_timeout_ms
 A block request with no answer goes to another peer.
-Default 15.
-.It Fa keepalive_interval
+Default 15000.
+.It Fa keepalive_interval_ms
 Keepalives to each peer: the first after this, then each half of it.
-Default 120.
-.It Fa snub_timeout
+Default 120000.
+.It Fa snub_timeout_ms
 A peer that sends no data for this long is snubbed.
-Default 60.
-.It Fa dht_refresh
+Default 60000.
+.It Fa dht_refresh_ms
 DHT lookups and announces of each torrent.
-Default 900.
-.It Fa dht_retry
+Default 900000.
+.It Fa dht_retry_ms
 A download with fewer than 5 peers looks up peers on the DHT again this often.
-Default 10.
-.It Fa lsd_interval
+Default 10000.
+.It Fa lsd_interval_ms
 LSD announces of each torrent.
 The session sends one packet each fifth of it, at least 200 ms and at most
 60 s apart.
-Default 300.
-.It Fa tracker_interval
+Default 300000.
+.It Fa tracker_interval_ms
 The longest tracker interval to obey.
-Default 1800.
-.It Fa tracker_min_interval
+Default 1800000.
+.It Fa tracker_min_interval_ms
 The shortest tracker interval to obey.
-Default 5.
-.It Fa connect_timeout
+Default 5000.
+.It Fa connect_timeout_ms
 A dial that does not connect in this time fails.
-Default 10.
-.It Fa accept_timeout
+Default 10000.
+.It Fa accept_timeout_ms
 An accepted peer must send a handshake in this time.
-Default 30.
-.It Fa announce_retry
+Default 30000.
+.It Fa announce_retry_ms
 The first retry of a failed announce.
-Each retry doubles it, up to 300.
-Default 5.
+Each retry doubles it, up to 300000.
+Default 5000.
 .El
 .Sh RETURN VALUES
 Functions returning

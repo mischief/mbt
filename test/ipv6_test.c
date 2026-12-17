@@ -165,7 +165,7 @@ test_tracker_v6(void)
 
 	struct mbt_session_config cfgS = {
 		.ev = ev, .default_storage = mbt_storage_memory_storage(memS), .listen_port = 0,
-		.timers = { .tracker_interval = 5 },
+		.timers = { .tracker_interval_ms = 5000 },
 	};
 	struct mbt_session *sS;
 	mbt_session_new(&sS, &cfgS);
@@ -175,7 +175,7 @@ test_tracker_v6(void)
 	struct mbt_storage_memory *memL = mbt_storage_memory_new();
 	struct mbt_session_config cfgL = {
 		.ev = ev, .default_storage = mbt_storage_memory_storage(memL), .listen_port = 0,
-		.timers = { .tracker_interval = 5 },
+		.timers = { .tracker_interval_ms = 5000 },
 	};
 	struct mbt_session *sL;
 	mbt_session_new(&sL, &cfgL);

@@ -1615,11 +1615,11 @@ mbt_peer_send_metadata_data(struct mbt_peer *p, int piece, size_t total_size,
 }
 
 void
-mbt_peer_set_keepalive(struct mbt_peer *p, int sec)
+mbt_peer_set_keepalive(struct mbt_peer *p, int ms)
 {
-	if (!p || sec <= 0)
+	if (!p || ms <= 0)
 		return;
-	p->keepalive_us = (uint64_t)sec * 1000000ULL;
+	p->keepalive_us = (uint64_t)ms * 1000ULL;
 	if (p->timer)
 		mbt_ev_timer_mod(p->timer, p->keepalive_us);
 }

@@ -21,7 +21,7 @@ local function check()
 	local port = probe:port()
 	probe:close()
 	local boot = {"127.0.0.1:" .. port}
-	local timers = {maintain_interval = 1, dht_retry = 1}
+	local timers = {maintain_interval_ms = 1000, dht_retry_ms = 1000}
 	local seed = assert(mbt.session{dir = tmp .. "/seed", dht = true, dht_bootstrap = boot,
 	    dht_node_timeout_ms = 200, timers = timers})
 	local done

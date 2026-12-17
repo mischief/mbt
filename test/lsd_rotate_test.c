@@ -115,7 +115,7 @@ start(struct mbt_storage_memory *mem, struct mbt_infohash **ih)
 	struct mbt_session *s;
 	struct mbt_session_config cfg = {.ev = ev, .disable_utp = 1,
 	    .default_storage = mbt_storage_memory_storage(mem),
-	    .timers = {.lsd_interval = 1}};
+	    .timers = {.lsd_interval_ms = 1000}};
 
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_dht(s);

@@ -913,20 +913,20 @@ opt_timers(lua_State *L, int idx, struct mbt_timers *t)
 	if (lua_istable(L, -1)) {
 		int o = lua_gettop(L);
 
-		t->maintain_interval = (int)opt_int(L, o, "maintain_interval", 0);
-		t->choke_interval = (int)opt_int(L, o, "choke_interval", 0);
-		t->pex_interval = (int)opt_int(L, o, "pex_interval", 0);
-		t->request_timeout = (int)opt_int(L, o, "request_timeout", 0);
-		t->keepalive_interval = (int)opt_int(L, o, "keepalive_interval", 0);
-		t->snub_timeout = (int)opt_int(L, o, "snub_timeout", 0);
-		t->dht_refresh = (int)opt_int(L, o, "dht_refresh", 0);
-		t->lsd_interval = (int)opt_int(L, o, "lsd_interval", 0);
-		t->tracker_interval = (int)opt_int(L, o, "tracker_interval", 0);
-		t->connect_timeout = (int)opt_int(L, o, "connect_timeout", 0);
-		t->accept_timeout = (int)opt_int(L, o, "accept_timeout", 0);
-		t->announce_retry = (int)opt_int(L, o, "announce_retry", 0);
-		t->dht_retry = (int)opt_int(L, o, "dht_retry", 0);
-		t->tracker_min_interval = (int)opt_int(L, o, "tracker_min_interval", 0);
+		t->maintain_interval_ms = (int)opt_int(L, o, "maintain_interval_ms", 0);
+		t->choke_interval_ms = (int)opt_int(L, o, "choke_interval_ms", 0);
+		t->pex_interval_ms = (int)opt_int(L, o, "pex_interval_ms", 0);
+		t->request_timeout_ms = (int)opt_int(L, o, "request_timeout_ms", 0);
+		t->keepalive_interval_ms = (int)opt_int(L, o, "keepalive_interval_ms", 0);
+		t->snub_timeout_ms = (int)opt_int(L, o, "snub_timeout_ms", 0);
+		t->dht_refresh_ms = (int)opt_int(L, o, "dht_refresh_ms", 0);
+		t->lsd_interval_ms = (int)opt_int(L, o, "lsd_interval_ms", 0);
+		t->tracker_interval_ms = (int)opt_int(L, o, "tracker_interval_ms", 0);
+		t->connect_timeout_ms = (int)opt_int(L, o, "connect_timeout_ms", 0);
+		t->accept_timeout_ms = (int)opt_int(L, o, "accept_timeout_ms", 0);
+		t->announce_retry_ms = (int)opt_int(L, o, "announce_retry_ms", 0);
+		t->dht_retry_ms = (int)opt_int(L, o, "dht_retry_ms", 0);
+		t->tracker_min_interval_ms = (int)opt_int(L, o, "tracker_min_interval_ms", 0);
 	}
 	lua_pop(L, 1);
 }

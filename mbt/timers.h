@@ -2,22 +2,22 @@
 #ifndef MBT_TIMERS_H
 #define MBT_TIMERS_H
 
-/* Timer configuration — all values in seconds, 0 = use default */
+/* Timer configuration in milliseconds; 0 = the default. */
 struct mbt_timers {
-	int maintain_interval;   /* default 5 */
-	int choke_interval;      /* default 10 */
-	int pex_interval;        /* default 60 */
-	int request_timeout;     /* default 15 */
-	int keepalive_interval;  /* default 120 */
-	int snub_timeout;        /* default 60 — no data from peer = snubbed */
-	int dht_refresh;         /* default 900 (15 min) */
-	int lsd_interval;        /* LSD, each torrent; default 300 (5 min), 5 packets each */
-	int tracker_interval;    /* default 1800 (30 min) */
-	int connect_timeout;     /* default 10 */
-	int accept_timeout;      /* default 30: accepted peer must send a BT handshake */
-	int announce_retry;      /* default 5: first retry of a failed announce, doubles to 300 */
-	int dht_retry;           /* default 10: DHT lookup again for a download with under 5 peers */
-	int tracker_min_interval; /* default 5: the shortest tracker interval to obey */
+	int maintain_interval_ms;   /* default 5000 */
+	int choke_interval_ms;      /* default 10000 */
+	int pex_interval_ms;        /* default 60000 */
+	int request_timeout_ms;     /* default 15000 */
+	int keepalive_interval_ms;  /* default 120000 */
+	int snub_timeout_ms;        /* default 60000: no data from a peer, so it is snubbed; whole seconds */
+	int dht_refresh_ms;         /* default 900000 (15 min) */
+	int lsd_interval_ms;        /* LSD, each torrent; default 300000 (5 min), 5 packets each */
+	int tracker_interval_ms;    /* default 1800000 (30 min) */
+	int connect_timeout_ms;     /* default 10000 */
+	int accept_timeout_ms;      /* default 30000: an accepted peer must send a BT handshake */
+	int announce_retry_ms;      /* default 5000: first retry of a failed announce, doubles to 300 s */
+	int dht_retry_ms;           /* default 10000: DHT lookup again for a download with under 5 peers */
+	int tracker_min_interval_ms; /* default 5000: the shortest tracker interval to obey */
 };
 
 #endif

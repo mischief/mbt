@@ -158,15 +158,15 @@ rig_open(struct rig *r, enum rig_kind kind)
 	CHECK(mbt_infohash_new(&r->ih, MBT_INFOHASH_SHA1, IH_HEX) == 0, "ih");
 	/* Session defaults: with 0, the choke timer runs at each step. */
 	struct mbt_torrent_config cfg = { .ev = r->ev, .ih = r->ih, .peer_id = our_id,
-		.timers = { .maintain_interval = 5, .choke_interval = 10, .pex_interval = 60,
-			    .request_timeout = 15, .keepalive_interval = 120, .snub_timeout = 60 } };
+		.timers = { .maintain_interval_ms = 5000, .choke_interval_ms = 10000, .pex_interval_ms = 60000,
+			    .request_timeout_ms = 15000, .keepalive_interval_ms = 120000, .snub_timeout_ms = 60000 } };
 	if (kind != MAGNET) {
 		CHECK((r->mem = mbt_storage_memory_new()) != NULL, "storage");
 		cfg.storage = mbt_storage_memory_storage(r->mem);
 		cfg.seed = kind == SEED;
 	}
 	if (kind == LEECH)
-		cfg.timers.request_timeout = cfg.timers.snub_timeout = 1;
+		cfg.timers.request_timeout_ms = cfg.timers.snub_timeout_ms = 1000;
 	CHECK(mbt_torrent_new(&r->t, &cfg) == 0, "torrent_new");
 	if (kind != MAGNET) {
 		size_t len = make_info(info, sizeof(info));
