@@ -62,6 +62,9 @@ _Static_assert(UTP_MAX_RECV_PAYLOAD <= UINT16_MAX,
 #define UTP_CONN_HASH_BITS   6
 #define UTP_CONN_HASH_SIZE   (1 << UTP_CONN_HASH_BITS)
 #define UTP_FIN_WAIT_MS      4000
+/* The byte counters start 16 MiB before the 2^32 wrap, so each
+ * connection that moves 16 MiB tests the wrap-safe arithmetic. */
+#define UTP_CTR_BASE         (0u - (16u << 20))
 
 /* Delayed ACK: coalesce STATE acks for in-order data. Ack after every
  * UTP_ACK_EVERY in-order packets (like TCP delayed-ack), or after
@@ -836,6 +839,8 @@ utp_sock_new(struct mbt_utp_ctx *ctx,
 	s->eventcb    = eventcb;
 	s->cb_arg     = arg;
 	s->rbuf_watermark = 1;
+	s->rbuf_rd = s->rbuf_wr = UTP_CTR_BASE;
+	s->sbuf_una = s->sbuf_snd = s->sbuf_wr = UTP_CTR_BASE;
 
 	/* Window source of truth: everything derives from window_pkts. */
 	s->window_pkts = utp_resolve_window(ctx ? ctx->window_pkts : 0);

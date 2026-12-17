@@ -269,15 +269,13 @@ utp_wire_test = executable('utp_wire_test', 'utp_wire_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('utp_wire', utp_wire_test, timeout: 30, suite: 'utp')
 
-# >4 GiB one-way transfer to exercise the 2^32 byte-counter wrap. Slow (modest
-# uTP loopback throughput), so it lives in the 'slow' suite, excluded from the
-# default run; invoke with: meson test -C build --suite slow utp_throughput
+# A one-way transfer across the 2^32 byte-counter wrap.
 utp_throughput_test = executable('utp_throughput_test', 'utp_throughput_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
-test('utp_throughput', utp_throughput_test, timeout: 900, suite: 'slow')
+test('utp_throughput', utp_throughput_test, timeout: 90, suite: 'utp')
 
-# TCP control for utp_throughput: same >4 GiB one-way transfer through the TCP
-# mbt_conn path, to isolate uTP per-packet overhead from common framework cost.
+# A >4 GiB one-way transfer through the TCP mbt_conn path. Compare its rate
+# with utp_throughput (MBT_UTP_MB) to find the uTP per-packet cost.
 tcp_throughput_test = executable('tcp_throughput_test', 'tcp_throughput_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tcp_throughput', tcp_throughput_test, timeout: 900, suite: 'slow')

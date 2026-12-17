@@ -3,7 +3,7 @@
  * TCP throughput control test: push >4 GiB one-way through the TCP mbt_conn
  * path (conn_sd / conn_*), over a loopback TCP socket, using the same
  * event loop, app-level read/write, and progress accounting as the uTP
- * throughput test. It is a CONTROL for utp_throughput_test: comparing the two
+ * throughput test. It is a control for utp_throughput_test: comparing the two
  * isolates uTP's per-packet protocol overhead (per-packet ACK/send syscalls)
  * from the cost common to both paths (event loop, clocksource, the kernel
  * socket copies).

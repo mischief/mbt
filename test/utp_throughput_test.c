@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: ISC
 /*
- * uTP throughput / counter-wrap test: push more than 4 GiB one-way over real
- * loopback UDP through a single uTP connection. The send/recv byte counters
- * (sbuf_*, rbuf_*) are 32-bit and monotonic, so they wrap at 2^32 (~4 GiB) on
- * a long-lived connection. A wrap-unsafe comparison in the send path used to
- * wedge the stream at exactly that boundary (observed in the field at
- * ~4000 MB). This drives a transfer past the wrap and asserts it keeps going.
+ * uTP counter-wrap test: push data one-way over loopback UDP through one uTP
+ * connection. The 32-bit byte counters start 16 MiB before the 2^32 wrap, so
+ * the transfer crosses the wrap. A wrap-unsafe compare wedges the stream.
  *
- * No data verification (we can't hold 4 GiB): the server just counts bytes.
- * Progress is printed every GiB to keep output sparse. Slow by design (uTP
- * loopback throughput is modest); run with a generous timeout.
- *
- * Set MBT_UTP_GB to override the target size in GiB (default 5).
+ * The server only counts bytes. MBT_UTP_MB sets the size in MiB (default 64).
  */
 #include <assert.h>
 #include <stdio.h>
@@ -29,12 +22,11 @@
 
 static struct mbt_ev *g_ev;
 
-#define GiB (1024ULL * 1024 * 1024)
+#define MiB (1024ULL * 1024)
 #define CHUNK 16384
 
 static uint64_t g_target;          /* bytes to transfer */
 static uint64_t g_recv;            /* bytes received by server */
-static uint64_t g_next_report;     /* next GiB boundary to print */
 static struct mbt_conn *g_server_conn;
 
 static void
@@ -45,12 +37,6 @@ server_readcb(struct mbt_conn *c, void *arg)
 	ssize_t n;
 	while ((n = mbt_conn_read(c, tmp, sizeof(tmp))) > 0) {
 		g_recv += (uint64_t)n;
-		if (g_recv >= g_next_report) {
-			printf("  recv %llu MB\n",
-			       (unsigned long long)(g_recv / (1024 * 1024)));
-			fflush(stdout);
-			g_next_report += GiB;
-		}
 	}
 	if (g_recv >= g_target)
 		mbt_ev_stop(g_ev);
@@ -130,15 +116,14 @@ main(void)
 		mbt_log_set_trace(MBT_LOG_UTP);
 	}
 
-	unsigned gb = 5;
-	const char *env = getenv("MBT_UTP_GB");
-	if (env) { unsigned v = (unsigned)atoi(env); if (v) gb = v; }
-	g_target      = (uint64_t)gb * GiB;
+	unsigned mb = 64;
+	const char *env = getenv("MBT_UTP_MB");
+	if (env) { unsigned v = (unsigned)atoi(env); if (v) mb = v; }
+	g_target      = (uint64_t)mb * MiB;
 	g_recv        = 0;
-	g_next_report = GiB;
 	g_server_conn = NULL;
 
-	printf("utp throughput: pushing %u GiB one-way (crosses the 4 GiB counter wrap)\n", gb);
+	printf("utp throughput: pushing %u MiB one-way\n", mb);
 	fflush(stdout);
 
 	int rv = mbt_ev_new_default(&g_ev);
@@ -166,11 +151,9 @@ main(void)
 	                     NULL, client_eventcb, st);
 	assert(rv == 0);
 
-	/* Generous wall-clock cap (overridable). The point is to detect a wedge,
-	 * not to benchmark; if it stops making progress it will sit idle until
-	 * this fires. */
+	/* A wedged stream sits idle until this fires. */
 	struct mbt_ev_timer *to = NULL;
-	mbt_ev_timer_new(g_ev, &to, 600ULL * 1000000ULL, timeout_cb, NULL);
+	mbt_ev_timer_new(g_ev, &to, 60ULL * 1000000ULL, timeout_cb, NULL);
 
 	mbt_ev_run(g_ev);
 	mbt_ev_timer_free(to);
@@ -192,6 +175,6 @@ main(void)
 		fprintf(stderr, "FAIL: transfer wedged before completion\n");
 		return 1;
 	}
-	printf("PASS utp throughput (crossed 4 GiB wrap)\n");
+	printf("PASS utp throughput (crossed the 2^32 counter wrap)\n");
 	return 0;
 }
