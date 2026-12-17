@@ -15,3 +15,5 @@ executable('fuzz_utp', 'fuzz_utp.c', objects: libmbt.extract_all_objects(recursi
            dependencies: deps, include_directories: [mbt_inc, include_directories('..')])
 executable('fuzz_tracker', 'fuzz_tracker.c', link_with: [libmbt], include_directories: mbt_inc)
 executable('fuzz_trackerd', 'fuzz_trackerd.c', link_with: [libmbt], include_directories: mbt_inc)
+executable('fuzz_pcp', 'fuzz_pcp.c', link_with: [libmbt], include_directories: mbt_inc)
+executable('fuzz_state', 'fuzz_state.c', link_with: [libmbt], include_directories: mbt_inc)
