@@ -9,9 +9,12 @@ if [ ! -d build-cov ]; then
 	meson setup build-cov -Db_coverage=true -Dbuildtype=debug "$@"
 fi
 ninja -C build-cov
-# Counts from a past run would add to this one.
+# Counts and reports from a past run would mix with this one.
 find build-cov -name '*.gcda' -exec rm -f {} +
-meson test -C build-cov --num-processes "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+rm -rf build-cov/meson-logs/coverage*
+# A failed test still gives a report, but the script fails at the end.
+rv=0
+meson test -C build-cov --num-processes "$(nproc 2>/dev/null || sysctl -n hw.ncpu)" || rv=$?
 
 # One report at a time: the gcovr runs share the .gcda files.
 ninja -C build-cov coverage-html
@@ -23,3 +26,7 @@ gcovr -r . build-cov -e 'fuzz/' -e 'tools/' -e 'test/' -e 'build-cov/' \
     -o build-cov/meson-logs/coverage-lib.txt
 echo "per file: build-cov/meson-logs/coverage-lib.txt"
 echo "html: build-cov/meson-logs/coveragereport/index.html"
+if [ "$rv" -ne 0 ]; then
+	echo "some tests failed: the counts are low" >&2
+	exit "$rv"
+fi
