@@ -4,11 +4,16 @@
  * piece edge, every piece is checked with its v2 hash, and the swarm uses the
  * first 20 bytes of the SHA-256 infohash.
  */
+#include <arpa/inet.h>
 #include <assert.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/types.h>
+#include <unistd.h>
 #include <sha2.h>
 
 #include "mbt/be.h"
@@ -32,6 +37,8 @@
 static struct mbt_ev *ev;
 static uint8_t big[BIG_LEN], small[SMALL_LEN];
 static uint8_t v2[32];
+/* From make_torrent: big's piece layer with its pad, level 1, and roots. */
+static uint8_t g_layer[4 * 32], g_l1[2 * 32], g_big_root[32], g_small_root[32];
 
 static void
 sha256(const void *a, size_t alen, const void *b, size_t blen, uint8_t out[32])
@@ -87,6 +94,10 @@ make_torrent(int layers_too, unsigned char **out, size_t *out_len)
 	sha256(layer + 64, 32, layer + 96, 32, l1[1]);
 	sha256(l1[0], 32, l1[1], 32, big_root);
 	sha256(small, SMALL_LEN, NULL, 0, small_root);
+	memcpy(g_layer, layer, sizeof(g_layer));
+	memcpy(g_l1, l1, sizeof(g_l1));
+	memcpy(g_big_root, big_root, 32);
+	memcpy(g_small_root, small_root, 32);
 
 	assert(mbt_be_dict_new(&tree) == 0);
 	f = leaf_dict(BIG_LEN, big_root);
@@ -134,6 +145,260 @@ new_session(struct mbt_storage_memory *m)
 	assert(mbt_session_new(&s, &cfg) == 0);
 	mbt_session_disable_lsd(s);
 	return s;
+}
+
+/* --- A raw peer that speaks the wire protocol --- */
+
+#define BT_HAVE 4
+#define BT_BITFIELD 5
+#define BT_UNCHOKE 1
+#define BT_REQUEST 6
+#define BT_HASH_REQUEST 21
+#define BT_HASHES 22
+#define BT_HASH_REJECT 23
+
+struct raw {
+	int fd;
+	uint8_t in[1 << 17];
+	size_t len;                     /* bytes in in, after the handshake */
+	size_t hs_left;
+};
+
+static void
+put32(uint8_t *p, uint32_t v)
+{
+	p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v;
+}
+
+static uint32_t
+get32(const uint8_t *p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static void
+raw_send(struct raw *r, uint8_t id, const void *body, size_t blen)
+{
+	uint8_t hdr[5];
+
+	put32(hdr, (uint32_t)(1 + blen));
+	hdr[4] = id;
+	assert(write(r->fd, hdr, 5) == 5);
+	if (blen)
+		assert(write(r->fd, body, blen) == (ssize_t)blen);
+}
+
+/* Connect to port, and send our handshake for the swarm hash. */
+static void
+raw_open(struct raw *r, uint16_t port)
+{
+	struct sockaddr_in sa = {.sin_family = AF_INET};
+	uint8_t hs[68] = {19};
+
+	memset(r, 0, sizeof(*r));
+	r->hs_left = 68;
+	sa.sin_port = htons(port);
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	assert((r->fd = test_connect(ev, &sa)) >= 0);
+	assert(fcntl(r->fd, F_SETFL, O_NONBLOCK) == 0);
+	memcpy(hs + 1, "BitTorrent protocol", 19);
+	memcpy(hs + 28, v2, 20);
+	memcpy(hs + 48, "-XX0000-rawpeerxxxxx", 20);
+	assert(write(r->fd, hs, sizeof(hs)) == (ssize_t)sizeof(hs));
+}
+
+static void
+raw_pump(struct raw *r, int steps)
+{
+	for (int i = 0; i < steps; i++) {
+		uint8_t buf[4096];
+		ssize_t n;
+
+		mbt_ev_step(ev, 10);
+		while ((n = recv(r->fd, buf, sizeof(buf), 0)) > 0) {
+			size_t off = 0;
+
+			if (r->hs_left) {
+				off = (size_t)n < r->hs_left ? (size_t)n : r->hs_left;
+				r->hs_left -= off;
+			}
+			if (r->len + (size_t)n - off <= sizeof(r->in)) {
+				memcpy(r->in + r->len, buf + off, (size_t)n - off);
+				r->len += (size_t)n - off;
+			}
+		}
+	}
+}
+
+/* The nth message with this id, its body and body length; NULL if none. */
+static const uint8_t *
+raw_msg(const struct raw *r, uint8_t id, int nth, size_t *blen)
+{
+	for (size_t off = 0; off + 4 <= r->len; ) {
+		uint32_t ml = get32(r->in + off);
+
+		if (off + 4 + ml > r->len)
+			break;
+		if (ml > 0 && r->in[off + 4] == id && nth-- == 0) {
+			*blen = ml - 1;
+			return r->in + off + 5;
+		}
+		off += 4 + ml;
+	}
+	return NULL;
+}
+
+static int
+raw_count(const struct raw *r, uint8_t id)
+{
+	size_t bl;
+	int n = 0;
+
+	while (raw_msg(r, id, n, &bl))
+		n++;
+	return n;
+}
+
+/* Requests for the pieces of big, which need its layer. */
+static int
+big_requests(const struct raw *r)
+{
+	const uint8_t *m;
+	size_t bl;
+	int n = 0;
+
+	for (int i = 0; (m = raw_msg(r, BT_REQUEST, i, &bl)) != NULL; i++)
+		n += bl == 12 && get32(m) < 3;
+	return n;
+}
+
+/* A hash request or reply header: root, base, index, length, proof. */
+static void
+hash_hdr(uint8_t out[48], const uint8_t *root, uint32_t base, uint32_t index,
+         uint32_t length, uint32_t proof)
+{
+	memcpy(out, root, 32);
+	put32(out + 32, base);
+	put32(out + 36, index);
+	put32(out + 40, length);
+	put32(out + 44, proof);
+}
+
+/*
+ * A seed answers hash requests for big's layer, with the pad piece and the
+ * uncle hashes, and rejects each bad one. The base layer is 1: two blocks
+ * per piece.
+ */
+static void
+test_hash_requests(struct mbt_storage_memory *sm, const unsigned char *full, size_t len)
+{
+	static const uint8_t zero[32];
+	static const struct {
+		int root;                       /* 0 big, 1 small, 2 none */
+		uint32_t base, index, length, proof;
+	} bad[] = {
+		{2, 1, 0, 2, 0}, {1, 1, 0, 2, 0}, {0, 0, 0, 2, 0}, {0, 1, 0, 1, 0},
+		{0, 1, 0, 3, 0}, {0, 1, 1, 2, 0}, {0, 1, 0, 8, 0}, {0, 1, 4, 2, 0},
+	};
+	const uint8_t *roots[] = {g_big_root, g_small_root, zero};
+	struct mbt_session *seed;
+	struct mbt_torrent *st;
+	struct raw r;
+	uint8_t req[48], pad[32];
+	const uint8_t *m;
+	size_t bl;
+
+	seed = new_session(sm);
+	assert(mbt_session_add_torrent_buf(seed, full, len, NULL, &st) == 0);
+	test_wait_verified(ev, st);
+	raw_open(&r, mbt_session_listen_port(seed));
+	raw_pump(&r, 5);
+	assert(r.hs_left == 0);
+
+	hash_hdr(req, g_big_root, 1, 0, 2, 0);          /* pieces 0 and 1 */
+	raw_send(&r, BT_HASH_REQUEST, req, 48);
+	hash_hdr(req, g_big_root, 1, 2, 2, 1);          /* 2, the pad, an uncle */
+	raw_send(&r, BT_HASH_REQUEST, req, 48);
+	hash_hdr(req, g_big_root, 1, 0, 2, 9);          /* more proof than the tree */
+	raw_send(&r, BT_HASH_REQUEST, req, 48);
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		hash_hdr(req, roots[bad[i].root], bad[i].base, bad[i].index, bad[i].length,
+		         bad[i].proof);
+		raw_send(&r, BT_HASH_REQUEST, req, 48);
+	}
+	for (int i = 0; i < 50 && raw_count(&r, BT_HASH_REJECT) < (int)(sizeof(bad) / sizeof(bad[0])); i++)
+		raw_pump(&r, 1);
+	printf("v2_only: hash replies %d, rejects %d\n", raw_count(&r, BT_HASHES),
+	       raw_count(&r, BT_HASH_REJECT));
+	assert(raw_count(&r, BT_HASHES) == 3);
+	assert(raw_count(&r, BT_HASH_REJECT) == (int)(sizeof(bad) / sizeof(bad[0])));
+
+	assert((m = raw_msg(&r, BT_HASHES, 0, &bl)) && bl == 48 + 2 * 32);
+	assert(memcmp(m + 48, g_layer, 64) == 0);
+	assert((m = raw_msg(&r, BT_HASHES, 1, &bl)) && bl == 48 + 3 * 32);
+	sha256(zero, 32, zero, 32, pad);
+	assert(memcmp(m + 48, g_layer + 64, 32) == 0 && memcmp(m + 80, pad, 32) == 0);
+	assert(memcmp(m + 112, g_l1, 32) == 0);
+	assert((m = raw_msg(&r, BT_HASHES, 2, &bl)) && bl == 48 + 3 * 32);
+	assert(memcmp(m + 112, g_l1 + 32, 32) == 0);
+	close(r.fd);
+	mbt_session_free(seed);
+}
+
+/*
+ * A leecher with no layers asks a peer for them. A reject and then bad
+ * hashes each make it ask again; the right hashes let it ask for pieces.
+ */
+static void
+test_layer_fetch(const unsigned char *enc, size_t len)
+{
+	struct mbt_storage_memory *lm = mbt_storage_memory_new();
+	struct mbt_session *leech;
+	struct mbt_torrent *lt;
+	uint8_t bf = 0xf0, have[4], msg[48 + 4 * 32];
+	const uint8_t *m;
+	struct raw r;
+	size_t bl;
+
+	leech = new_session(lm);
+	assert(mbt_session_add_torrent_buf(leech, enc, len, NULL, &lt) == 0);
+	test_wait_verified(ev, lt);
+	raw_open(&r, mbt_session_listen_port(leech));
+	raw_pump(&r, 5);
+	raw_send(&r, BT_BITFIELD, &bf, 1);
+	raw_send(&r, BT_UNCHOKE, NULL, 0);
+	for (int i = 0; i < 100 && raw_count(&r, BT_HASH_REQUEST) < 1; i++)
+		raw_pump(&r, 1);
+	assert((m = raw_msg(&r, BT_HASH_REQUEST, 0, &bl)) && bl == 48);
+	assert(memcmp(m, g_big_root, 32) == 0 && get32(m + 40) == 4);
+
+	/* A reject: it asks again at the next have. */
+	raw_send(&r, BT_HASH_REJECT, m, 48);
+	put32(have, 0);
+	raw_send(&r, BT_HAVE, have, 4);
+	for (int i = 0; i < 100 && raw_count(&r, BT_HASH_REQUEST) < 2; i++)
+		raw_pump(&r, 1);
+	assert(raw_count(&r, BT_HASH_REQUEST) == 2);
+
+	/* Hashes that do not lead to the root. */
+	memcpy(msg, m, 48);
+	memset(msg + 48, 0x5a, 4 * 32);
+	raw_send(&r, BT_HASHES, msg, sizeof(msg));
+	raw_send(&r, BT_HAVE, have, 4);
+	for (int i = 0; i < 100 && raw_count(&r, BT_HASH_REQUEST) < 3; i++)
+		raw_pump(&r, 1);
+	assert(raw_count(&r, BT_HASH_REQUEST) == 3);
+	assert(big_requests(&r) == 0);
+
+	/* The layer: the pieces of big are wanted now. */
+	memcpy(msg + 48, g_layer, 4 * 32);
+	raw_send(&r, BT_HASHES, msg, sizeof(msg));
+	for (int i = 0; i < 200 && big_requests(&r) == 0; i++)
+		raw_pump(&r, 1);
+	assert(big_requests(&r) > 0);
+	close(r.fd);
+	mbt_session_free(leech);
+	mbt_storage_memory_destroy(lm);
 }
 
 static void
@@ -262,6 +527,8 @@ main(void)
 		mbt_session_free(leech);
 		mbt_session_free(seed);
 		mbt_storage_memory_destroy(lm);
+		test_hash_requests(sm, full, full_len);
+		test_layer_fetch(enc, enc_len);
 		free(full);
 	}
 	mbt_storage_memory_destroy(sm);
