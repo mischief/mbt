@@ -2,12 +2,14 @@
 /*
  * Tracker events (BEP 3): a leecher that finishes from a peer or from a
  * web seed sends completed once, a seed that was complete at start sends no
- * completed, and stop sends stopped.
+ * completed, and stop sends stopped. A leecher with no peers announces
+ * again early.
  */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "mbt/event.h"
 #include "mbt/metainfo.h"
@@ -20,6 +22,7 @@
 
 #define LEN 40000
 #define REPLY "d8:intervali900e5:peers0:e"
+#define EARLY_SEC 8              /* the early announce comes after 5 s */
 
 struct counts {
 	int started, completed, stopped, other;
@@ -204,6 +207,24 @@ main(void)
 		steps(50);
 		printf("tracker_events: web seed completed %d\n", lc.completed);
 		assert(lc.completed == 1);
+		mbt_session_free(leech);
+		mbt_storage_memory_destroy(lm);
+	}
+
+
+	/* No peers: one announce soon, not at the 900 s interval. */
+	{
+		time_t end = time(NULL) + EARLY_SEC;
+
+		memset(&lc, 0, sizeof(lc));
+		lm = mbt_storage_memory_new();
+		leech = start(lm, &lc);
+		assert(mbt_session_add_torrent_buf(leech, enc, enc_len, NULL, &lt) == 0);
+		while (lc.other == 0 && time(NULL) < end)
+			mbt_ev_step(ev, 10);
+		steps(50);
+		printf("tracker_events: no peers started %d other %d\n", lc.started, lc.other);
+		assert(lc.started == 1 && lc.other == 1);
 		mbt_session_free(leech);
 		mbt_storage_memory_destroy(lm);
 	}

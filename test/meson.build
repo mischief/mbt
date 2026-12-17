@@ -310,6 +310,8 @@ session_connect_test = executable('session_connect_test', 'session_connect_test.
 test('session_connect', session_connect_test, timeout: 60)
 session_api_test = executable('session_api_test', 'session_api_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('session_api', session_api_test, timeout: 30)
+session_lsd_test = executable('session_lsd_test', 'session_lsd_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('session_lsd', session_lsd_test, timeout: 30)
 tracker_events_test = executable('tracker_events_test', 'tracker_events_test.c', link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('tracker_events', tracker_events_test, timeout: 30)
 ed25519_test = executable('ed25519_test', 'ed25519_test.c', link_with: [libmbt], include_directories: mbt_inc)
