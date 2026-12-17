@@ -20,7 +20,7 @@
 #include "mbt/tracker.h"
 
 #define N 100
-#define RATE 50
+#define RATE 200
 
 static struct mbt_ev *ev;
 static char tmpdir[] = "/tmp/mbt_pace_XXXXXX";

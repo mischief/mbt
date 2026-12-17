@@ -33,9 +33,6 @@ struct mbt_ev_timer;
 
 static struct mbt_ev *ev;
 
-static void stop_cb(struct mbt_ev_timer *t, void *a)
-{ (void)t; (void)a; mbt_ev_stop(ev); }
-
 int main(int argc, char *argv[])
 {
 	int debug = argc > 1 && strcmp(argv[1], "-d") == 0;
@@ -89,7 +86,7 @@ int main(int argc, char *argv[])
 		.default_storage = mbt_storage_memory_storage(smem),
 		.listen_port = 0,
 		.max_peers = 10,
-		.timers = { .pex_interval_ms = 1000, .maintain_interval_ms = 1000 },
+		.timers = { .pex_interval_ms = 200, .maintain_interval_ms = 200 },
 		.upload_rate = 256 * 1024, /* 256 KB/s: 2MB takes ~8s, PEX fires at 1s */
 	};
 	struct mbt_session *seeder;
@@ -104,7 +101,7 @@ int main(int argc, char *argv[])
 		.default_storage = mbt_storage_memory_storage(bmem),
 		.listen_port = 0,
 		.max_peers = 10,
-		.timers = { .pex_interval_ms = 1000, .maintain_interval_ms = 1000 },
+		.timers = { .pex_interval_ms = 200, .maintain_interval_ms = 200 },
 	};
 	struct mbt_session *leecher_b;
 	mbt_session_new(&leecher_b, &bcfg);
@@ -121,7 +118,7 @@ int main(int argc, char *argv[])
 		.default_storage = mbt_storage_memory_storage(cmem),
 		.listen_port = 0,
 		.max_peers = 10,
-		.timers = { .pex_interval_ms = 1000, .maintain_interval_ms = 1000 },
+		.timers = { .pex_interval_ms = 200, .maintain_interval_ms = 200 },
 	};
 	struct mbt_session *leecher_c;
 	mbt_session_new(&leecher_c, &ccfg);
@@ -131,12 +128,11 @@ int main(int argc, char *argv[])
 	mbt_session_add_magnet(leecher_c, magnet_c, NULL, NULL);
 	struct mbt_torrent *tc = mbt_session_torrent_first(leecher_c);
 
-	/* Run for 5s: rate-limited seeder at 256KB/s means leechers are still
-	 * downloading when PEX fires at 1s, giving them time to connect to each other */
-	struct mbt_ev_timer *stop;
-	mbt_ev_timer_new(ev, &stop, 5 * 1000000ULL, stop_cb, NULL);
-	mbt_ev_run(ev);
-	mbt_ev_timer_free(stop);
+	/* The seeder at 256 KB/s keeps both leechers downloading while PEX
+	 * runs, so they have time to connect to each other. */
+	for (int i = 0; i < 500 && (mbt_torrent_peer_count(tb) < 2 ||
+	                            mbt_torrent_peer_count(tc) < 2); i++)
+		mbt_ev_step(ev, 10);
 
 	int b_peers = mbt_torrent_peer_count(tb);
 	int c_peers = mbt_torrent_peer_count(tc);

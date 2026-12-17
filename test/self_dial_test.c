@@ -65,7 +65,7 @@ one(int disable_tcp, int disable_utp, const char *name)
 		.listen_port = 0,
 		.disable_tcp = disable_tcp,
 		.disable_utp = disable_utp,
-		.timers = { .maintain_interval_ms = 1000 },
+		.timers = { .maintain_interval_ms = 200 },
 	};
 	struct mbt_session *s;
 	struct mbt_infohash *ih;
@@ -90,7 +90,7 @@ one(int disable_tcp, int disable_utp, const char *name)
 	int before = dials;
 	for (int i = 0; i < 3; i++)
 		mbt_session_add_peer(s, ih, "127.0.0.1", port, MBT_SOURCE_TRACKER, 0);
-	run_for(2500000);   /* a few maintenance rounds too */
+	run_for(700000);    /* a few maintenance rounds too */
 	fprintf(stderr, "self_dial %s: rejects %d, skipped %d, dials %d (then %d)\n",
 	        name, self_rejects, skipped, before, dials);
 	assert(skipped >= 3 && "later self dials were not skipped");
