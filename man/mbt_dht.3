@@ -117,6 +117,16 @@ returns how many lookups run now.
 sets how long a lookup waits for a node before it counts the node as silent,
 by default 2000.
 A lower value suits a LAN.
+.Fa ip_limit
+sets how many nodes on one IP the routing table and a lookup keep.
+An IP is an IPv4 address or an IPv6 /64.
+.Dv MBT_DHT_IP_LIMIT_DEFAULT
+keeps one node per IP, but does not limit loopback addresses.
+.Dv MBT_DHT_IP_LIMIT_STRICT
+limits loopback addresses too.
+.Dv MBT_DHT_IP_LIMIT_OFF
+removes the limit.
+The limit stops one host on many ports from filling the table.
 .Fa query_timeout_ms
 sets how long
 .Fn mbt_dht_query

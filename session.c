@@ -2027,6 +2027,17 @@ mbt_session_bytes_uploaded(struct mbt_session *s)
 	return total;
 }
 
+/* Several routers: one can be down, and each knows other parts of the DHT. */
+static const struct {
+	const char *host;
+	uint16_t port;
+} dht_routers[] = {
+	{"router.bittorrent.com", 6881},
+	{"router.utorrent.com", 6881},
+	{"dht.libtorrent.org", 25401},
+	{"dht.transmissionbt.com", 6881},
+};
+
 int
 mbt_session_enable_dht(struct mbt_session *s)
 {
@@ -2044,9 +2055,14 @@ mbt_session_enable_dht(struct mbt_session *s)
 	if (rv < 0)
 		return rv;
 
-	/* Default bootstrap nodes */
-	if (!s->dht_no_bootstrap)
-		mbt_session_dht_bootstrap(s, "dht.transmissionbt.com", 6881);
+	/* Default bootstrap nodes. The last call also starts the peer lookups. */
+	if (!s->dht_no_bootstrap) {
+		size_t n = sizeof(dht_routers) / sizeof(dht_routers[0]);
+
+		for (size_t i = 0; i + 1 < n; i++)
+			(void)mbt_dht_bootstrap(s->dht, dht_routers[i].host, dht_routers[i].port);
+		mbt_session_dht_bootstrap(s, dht_routers[n - 1].host, dht_routers[n - 1].port);
+	}
 
 	/* Map UDP port if PCP is active */
 	if (s->pcp_udp)

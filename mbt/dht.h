@@ -27,6 +27,14 @@ typedef int (*mbt_dht_verify_cb)(const uint8_t k[MBT_DHT_PUBKEY_LEN],
                                  const uint8_t sig[MBT_DHT_SIG_LEN],
                                  const void *buf, size_t buflen, void *arg);
 
+/*
+ * ip_limit: how many nodes on one IP the routing table and a lookup keep.
+ * An IP is an IPv4 address or an IPv6 /64.
+ */
+#define MBT_DHT_IP_LIMIT_OFF     (-1) /* no limit */
+#define MBT_DHT_IP_LIMIT_DEFAULT 0    /* one node per IP, loopback exempt */
+#define MBT_DHT_IP_LIMIT_STRICT  1    /* one node per IP, loopback too */
+
 /* DHT node configuration. Zero values select the defaults. */
 struct mbt_dht_config {
 	struct mbt_ev *ev;
@@ -39,6 +47,7 @@ struct mbt_dht_config {
 	int max_lookups;            /* no effect; 0 to 256 */
 	int node_timeout_ms;        /* then a node counts as silent in a lookup; default 2000 */
 	int query_timeout_ms;       /* then mbt_dht_query fails; default 5000 */
+	int ip_limit;               /* MBT_DHT_IP_LIMIT_*; default one node per IP */
 	mbt_dht_verify_cb verify;   /* NULL = the built-in ed25519 check */
 	void *verify_arg;
 	const void *state;          /* from mbt_dht_export: our id, unless node_id, and nodes */

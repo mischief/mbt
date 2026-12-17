@@ -146,6 +146,19 @@ sa_equal(const struct sockaddr_storage *a, const struct sockaddr_storage *b)
 	       a4->sin_addr.s_addr == b4->sin_addr.s_addr;
 }
 
+/* Same host: the same IPv4 address, or the same IPv6 /64. */
+static int
+ip_equal(const struct sockaddr_storage *a, const struct sockaddr_storage *b)
+{
+	if (a->ss_family != b->ss_family)
+		return 0;
+	if (a->ss_family == AF_INET6)
+		return memcmp(&((const struct sockaddr_in6 *)a)->sin6_addr,
+		              &((const struct sockaddr_in6 *)b)->sin6_addr, 8) == 0;
+	return ((const struct sockaddr_in *)a)->sin_addr.s_addr ==
+	       ((const struct sockaddr_in *)b)->sin_addr.s_addr;
+}
+
 static uint64_t
 mono_ms(void)
 {
@@ -308,6 +321,7 @@ struct mbt_dht {
 	int owns_mux;              /* free mux in dht_free if we created it */
 	uint8_t id[20];  /* our node ID */
 	uint16_t port;
+	int ip_limit;    /* MBT_DHT_IP_LIMIT_* */
 
 	/* Routing table: 160 buckets */
 	struct dht_bucket *buckets; /* linked list of split buckets */
@@ -596,6 +610,42 @@ node_insert(struct dht_bucket *b, const uint8_t *id, const struct sockaddr_stora
 	b->last_changed = n->last_seen;
 }
 
+/* The IP limit applies to addr. Loopback is exempt unless the limit is strict. */
+static int
+ip_limited(const struct mbt_dht *d, const struct sockaddr_storage *addr)
+{
+	if (d->ip_limit == MBT_DHT_IP_LIMIT_OFF)
+		return 0;
+	return d->ip_limit == MBT_DHT_IP_LIMIT_STRICT || scope_sa(addr) != SCOPE_LOOPBACK;
+}
+
+/*
+ * The table keeps one node per IP, so one host cannot fill it. Returns 1
+ * when a node can go in at addr. self is the node that moves there, or NULL.
+ * A proved node removes an unproved one on its IP; otherwise the old one stays.
+ */
+static int
+routing_ip_free(struct mbt_dht *d, const struct sockaddr_storage *addr,
+                const struct dht_node *self, int proved)
+{
+	if (!ip_limited(d, addr))
+		return 1;
+	for (struct dht_bucket *b = d->buckets; b; b = b->next) {
+		struct dht_node *n, *tmp;
+
+		SLIST_FOREACH_SAFE(n, &b->nodes, entry, tmp) {
+			if (n == self || !ip_equal(&n->addr, addr))
+				continue;
+			if (!proved || n->verified)
+				return 0;
+			SLIST_REMOVE(&b->nodes, n, dht_node, entry);
+			b->count--;
+			free(n);
+		}
+	}
+	return 1;
+}
+
 /*
  * proved: the node answered a query of ours from addr. Without proof, addr is
  * only a claim. A claim cannot change a proved node, or push one out.
@@ -614,6 +664,8 @@ routing_add(struct mbt_dht *d, const uint8_t *id, const struct sockaddr_storage 
 	SLIST_FOREACH(n, &b->nodes, entry) {
 		if (memcmp(n->id, id, DHT_PEER_ID_LEN) != 0)
 			continue;
+		if (!sa_equal(&n->addr, addr) && !routing_ip_free(d, addr, n, proved))
+			return;
 		if (proved || !n->verified) {
 			n->addr = *addr;
 			n->verified |= proved;
@@ -623,6 +675,11 @@ routing_add(struct mbt_dht *d, const uint8_t *id, const struct sockaddr_storage 
 		}
 		return;
 	}
+
+	if (!routing_ip_free(d, addr, NULL, proved))
+		return;
+	/* routing_ip_free can remove a node from this bucket */
+	b = routing_bucket_for(d, id);
 
 	/* Room in bucket? Add */
 	if (b->count < K) {
@@ -936,10 +993,13 @@ dht_send_ping(struct mbt_dht *d, const struct sockaddr_storage *addr)
 static void
 lookup_add_node(struct dht_lookup *lk, const uint8_t *id, const struct sockaddr_storage *addr)
 {
-	/* Dedup */
+	/* Dedup. One node per IP, so one host cannot fill the list. */
+	int limited = ip_limited(lk->d, addr);
+
 	for (int i = 0; i < lk->node_count; i++)
 		if (memcmp(lk->nodes[i].id, id, 20) == 0 ||
-		    sa_equal(&lk->nodes[i].addr, addr))
+		    sa_equal(&lk->nodes[i].addr, addr) ||
+		    (limited && ip_equal(&lk->nodes[i].addr, addr)))
 			return;
 
 	struct lookup_node *ln;
@@ -2105,7 +2165,8 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 {
 	if (cfg->max_stored < 0 || cfg->max_items < 0 || cfg->peer_ttl_ms < 0 || cfg->send_rate < 0 ||
 	    cfg->max_lookups < 0 || cfg->max_lookups > DHT_MAX_LOOKUPS ||
-	    cfg->node_timeout_ms < 0 || cfg->query_timeout_ms < 0)
+	    cfg->node_timeout_ms < 0 || cfg->query_timeout_ms < 0 ||
+	    cfg->ip_limit < MBT_DHT_IP_LIMIT_OFF || cfg->ip_limit > MBT_DHT_IP_LIMIT_STRICT)
 		return -EINVAL;
 	struct dht_state st = {0};
 
@@ -2133,6 +2194,7 @@ mbt_dht_new_mux(struct mbt_dht **out, const struct mbt_dht_config *cfg, struct m
 	d->item_max = cfg->max_items ? cfg->max_items : DHT_DEFAULT_MAX_ITEMS;
 	d->items = calloc((size_t)d->item_max, sizeof(*d->items));
 	d->lookup_max = cfg->max_lookups;
+	d->ip_limit = cfg->ip_limit;
 	d->node_timeout_ms = cfg->node_timeout_ms ? (uint64_t)cfg->node_timeout_ms : LOOKUP_NODE_TIMEOUT_MS;
 	d->query_timeout_us = cfg->query_timeout_ms ? (uint64_t)cfg->query_timeout_ms * 1000 :
 	                     QUERY_TIMEOUT_US;

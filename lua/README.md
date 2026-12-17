@@ -80,6 +80,9 @@ removed torrent.
     it as silent (default 2000).
   - `dht_query_timeout_ms`: how long a `d:query` of the session's node waits
     for a reply (default 5000).
+  - `dht_ip_limit`: nodes on one IP that the routing table and a lookup keep.
+    0 keeps one, with loopback exempt (default). 1 limits loopback too. -1
+    removes the limit.
   - `dht_state`: a string from `d:export()`, for the session's DHT node.
   - `dht_torrents`: `false` to run no DHT lookup or announce for the
     torrents, unless an add sets `dht = true` (default `true`).
@@ -296,7 +299,7 @@ Each get_peers, search and publish starts its own lookup, so the caller
 decides how many run at once. They share the `send_rate` budget, oldest
 first. `node_timeout_ms` is how long a lookup waits for a node
 before it counts it as silent. `query_timeout_ms` is how long `d:query`
-waits for a reply. `verify` is `function(k, sig, payload)` for
+waits for a reply. `ip_limit` is as `dht_ip_limit` of a session. `verify` is `function(k, sig, payload)` for
 BEP 44 mutable items: return true to accept. It runs at once under libmbt, so
 it must not yield or close the node, and an error rejects. With no `verify`,
 the node checks the ed25519 signature itself.

@@ -1036,6 +1036,7 @@ l_session(lua_State *L)
 	cfg.dht.send_rate = (int)opt_int(L, 1, "dht_send_rate", 0);
 	cfg.dht.node_timeout_ms = (int)opt_int(L, 1, "dht_node_timeout_ms", 0);
 	cfg.dht.query_timeout_ms = (int)opt_int(L, 1, "dht_query_timeout_ms", 0);
+	cfg.dht.ip_limit = (int)opt_int(L, 1, "dht_ip_limit", 0);
 	cfg.dht_session_lookups = (int)opt_int(L, 1, "dht_session_lookups", 0);
 	cfg.dht_no_torrents = !opt_bool(L, 1, "dht_torrents", true);
 	lua_getfield(L, 1, "dht_state");
@@ -2398,6 +2399,7 @@ l_dht(lua_State *L)
 		cfg.send_rate = (int)opt_int(L, 1, "send_rate", 0);
 		cfg.node_timeout_ms = (int)opt_int(L, 1, "node_timeout_ms", 0);
 		cfg.query_timeout_ms = (int)opt_int(L, 1, "query_timeout_ms", 0);
+		cfg.ip_limit = (int)opt_int(L, 1, "ip_limit", 0);
 		lua_getfield(L, 1, "id");
 		if (!lua_isnil(L, -1)) {
 			parse_node_id(L, -1, id);

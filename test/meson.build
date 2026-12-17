@@ -236,6 +236,9 @@ test('dht_routing', dht_routing_test, timeout: 10)
 dht_scope_test = executable('dht_scope_test', 'dht_scope_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
 test('dht_scope', dht_scope_test, timeout: 20)
+dht_ip_limit_test = executable('dht_ip_limit_test', 'dht_ip_limit_test.c',
+  link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
+test('dht_ip_limit', dht_ip_limit_test, timeout: 30)
 
 dht_state_test = executable('dht_state_test', 'dht_state_test.c',
   link_with: [libmbt], include_directories: mbt_inc, dependencies: deps)
