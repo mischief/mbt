@@ -201,8 +201,9 @@ pcp_recv(struct mbt_ev_io *io, int fd, uint32_t events, void *v)
 		p->cb(p->external_addr, p->external_port, lifetime, p->cb_arg);
 
 	/* Schedule renewal at 1/2 to 5/8 of lifetime */
+	/* The jitter is in ms: 1/8 of the lifetime in usec does not fit 32 bits. */
 	uint64_t renew_usec = ((uint64_t)lifetime * 1000000ULL) / 2 +
-	                       (arc4random_uniform(lifetime * 1000000ULL / 8));
+	                       (uint64_t)arc4random_uniform(lifetime * 1000 / 8 + 1) * 1000;
 	mbt_ev_timer_mod(p->timer, renew_usec);
 }
 
