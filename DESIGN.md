@@ -99,7 +99,7 @@ A C library (`libmbt`) providing composable BitTorrent primitives. Programs buil
 
 | Header | Purpose |
 |--------|---------|
-| `mbt/mbt.h` | Convenience super-header (includes all below) |
+| `mbt/mbt.h` | Convenience header: event, conn, session, torrent, storage, log |
 | `mbt/session.h` | Session lifecycle, torrent management, DHT/LSD/PCP |
 | `mbt/torrent.h` | Torrent state, piece info, per-torrent rate limiting |
 | `mbt/peer.h` | Peer callbacks, send commands, peer stats |
@@ -125,14 +125,28 @@ A C library (`libmbt`) providing composable BitTorrent primitives. Programs buil
 | `mbt/log.h` | Logging (component mask, custom callback) |
 | `mbt/hex.h` | Hex encode/decode |
 | `mbt/pack.h` | Wire format pack/unpack |
+| `mbt/utp.h` | uTP transport (BEP 29) |
+| `mbt/mse.h` | Message stream encryption (MSE/PE) |
+| `mbt/holepunch.h` | Holepunch message codec (BEP 55) |
+| `mbt/webseed.h` | Web seeds (BEP 19) |
+| `mbt/http_curl.h` | HTTP and HTTPS client for trackers and web seeds (libcurl) |
+| `mbt/state.h` | Saved torrents and resume data |
+| `mbt/ed25519.h` | Ed25519 for DHT items (BEP 44) |
+| `mbt/ringbuf.h` | Growable ring buffer |
+| `mbt/mbt_lua.h` | The `require("mbt")` Lua module |
+| `mbt/export.h` | `MBT_API` visibility macro |
+
+Support headers that the library includes, not part of the API:
+`mbt/compat.h` (`MIN`, `MAX`), `mbt/endian.h`, `mbt/sha1_compat.h` and
+`mbt/useful.h` (`ASSERT_RETURN`).
 
 ## Design Principles
 
 1. **No global state.** Everything explicit — pass contexts, don't use globals.
 2. **Callbacks up, calls down.** Peer reports events via callbacks. Torrent/session calls down.
 3. **Backend agnostic.** Core never calls epoll/sd-event directly — goes through event ops.
-4. **Compile-time backend selection.** Event loop, DNS resolver, conn layer chosen at build time via meson options. Auto-detected per platform.
-5. **Testable in isolation.** Each component works standalone. 43 tests, ASan + valgrind clean, AFL fuzz-hardened.
+4. **Compile-time backend selection.** Event loop (sd-event, libevent or poll), DNS resolver, conn layer chosen at build time via meson options. Auto-detected per platform.
+5. **Testable in isolation.** Each component works standalone, with tests under ASan and valgrind, and an AFL++ harness for each parser.
 6. **Silent by default.** No output unless caller sets a log callback.
 7. **`mbt_` namespace.** All public symbols use `mbt_` prefix. Internal symbols hidden via `-fvisibility=hidden`.
 8. **Dual-stack networking.** All sockets handle IPv4 and IPv6. `IPV6_V6ONLY=1` on all v6 sockets.
@@ -157,15 +171,20 @@ ninja -C build && meson test -C build
 ├── mbt/                    # public headers (installed to <mbt/*.h>)
 ├── *.c                     # library implementation
 ├── internal.h              # shared internal definitions
+├── banned.h / cleanup.h    # poisoned functions, cleanup attributes
 ├── net.h / net.c           # portable listener helpers
 ├── tools/                  # CLI tools
-├── test/                   # 43 unit + integration tests
-├── fuzz/                   # AFL++ harness + corpus (bencode, metainfo, LSD, DHT, magnet)
+├── lua/                    # Lua module
+├── test/                   # unit + integration tests, one program each
+├── fuzz/                   # AFL++ harnesses + corpora
 ├── man/                    # mdoc man pages
 ├── libmbt.map              # linker version script
 ├── meson.build
 ├── meson.options
-├── test.sh                 # full CI: build + ASan + valgrind + symbols
+├── test.sh                 # full run: build + ASan + valgrind + symbols
+├── fuzz.sh / coverage.sh   # one fuzz harness; test coverage
+├── AGENTS.md               # build, test and commit rules
+├── CODING_STYLE.md
 ├── DESIGN.md
 ├── ROADMAP.md
 └── README.md
